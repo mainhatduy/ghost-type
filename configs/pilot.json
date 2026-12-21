@@ -1,0 +1,6 @@
+{
+  "num_personas": 100,
+  "episodes_per_persona": 10,
+  "seed": 42,
+  "add_noise": true
+}

@@ -1,4 +1,4 @@
-"""FastAPI server for the MacBook Desk View webcam PoC."""
+"""FastAPI server for the keyboard-free GhostType Desk View neural PoC."""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from poc.desk_view.decoder import BaseDecoder, DeskViewGeometricDecoder
+from poc.desk_view.decoder import BaseDecoder, NeuralPoCDecoder
 from poc.desk_view.native_camera import list_native_desk_view_cameras, stream_native_camera
 
 NativeCameraLister = Callable[[], list[dict[str, str]]]
@@ -32,28 +32,15 @@ def _download_model(url: str, destination: Path, timeout_s: float = 30.0) -> Non
     """Download MediaPipe hand_landmarker.task once into destination atomically."""
     destination.parent.mkdir(parents=True, exist_ok=True)
     tmp_path = destination.with_suffix(".task.part")
-    req = urllib.request.Request(url, headers={"User-Agent": "ghost-type-desk-view-poc/0.1"})
+    req = urllib.request.Request(url, headers={"User-Agent": "ghost-type-desk-view-poc/0.2"})
     try:
         with urllib.request.urlopen(req, timeout=timeout_s) as resp:
-            if getattr(resp, "status", 200) >= 400:
-                raise RuntimeError(f"HTTP {resp.status} while downloading model")
-            data = resp.read()
-        if not data:
-            raise RuntimeError("Downloaded model file was empty")
-        tmp_path.write_bytes(data)
+            tmp_path.write_bytes(resp.read())
         tmp_path.replace(destination)
     except Exception:
         if tmp_path.exists():
             tmp_path.unlink(missing_ok=True)
         raise
-
-
-def _parse_xy(raw: Any) -> tuple[float, float] | None:
-    if isinstance(raw, (list, tuple)) and len(raw) >= 2:
-        return (float(raw[0]), float(raw[1]))
-    if isinstance(raw, dict) and "x" in raw and "y" in raw:
-        return (float(raw["x"]), float(raw["y"]))
-    return None
 
 
 def create_app(
@@ -64,8 +51,8 @@ def create_app(
     native_camera_lister: NativeCameraLister | None = None,
     native_camera_streamer: NativeCameraStreamer | None = None,
 ) -> FastAPI:
-    """Create the FastAPI application for the Desk View PoC."""
-    active_decoder: BaseDecoder = decoder if decoder is not None else DeskViewGeometricDecoder()
+    """Create the FastAPI application for the keyboard-free Desk View PoC."""
+    active_decoder: BaseDecoder = decoder if decoder is not None else NeuralPoCDecoder()
     cache_path = model_cache_path if model_cache_path is not None else MODEL_CACHE_PATH
     camera_lister: NativeCameraLister = (
         native_camera_lister if native_camera_lister is not None else list_native_desk_view_cameras
@@ -74,7 +61,7 @@ def create_app(
         native_camera_streamer if native_camera_streamer is not None else stream_native_camera
     )
 
-    app = FastAPI(title="GhostType Desk View PoC", version="0.1.0")
+    app = FastAPI(title="GhostType Desk View Neural PoC", version="0.2.0")
     app.state.decoder = active_decoder
     download_lock = asyncio.Lock()
 
@@ -167,24 +154,20 @@ def create_app(
                         {
                             "type": "update",
                             "taps": [tap.to_dict() for tap in taps],
-                            "text": state["text"],
-                            "hands": state["hands"],
-                            "calibrated": state["calibrated"],
+                            **state,
                         }
                     )
-                elif msg_type == "calibrate":
-                    try:
-                        f_xy = _parse_xy(msg.get("f_xy"))
-                        j_xy = _parse_xy(msg.get("j_xy"))
-                        raw_ar = msg.get("aspect_ratio")
-                        aspect_ratio = float(raw_ar) if raw_ar is not None else None
-                        active_decoder.calibrate(f_xy=f_xy, j_xy=j_xy, aspect_ratio=aspect_ratio)
-                        await ws.send_json({"type": "state", **active_decoder.get_state()})
-                    except (ValueError, TypeError) as exc:
-                        await ws.send_json({"type": "error", "error": str(exc)})
+                elif msg_type == "commit":
+                    raw_choice = msg.get("text")
+                    choice = str(raw_choice) if isinstance(raw_choice, str) else None
+                    active_decoder.commit(choice)
+                    await ws.send_json({"type": "state", **active_decoder.get_state()})
                 elif msg_type == "config":
                     cfg = msg.get("config") if isinstance(msg.get("config"), dict) else msg
                     active_decoder.update_config(cfg)
+                    await ws.send_json({"type": "state", **active_decoder.get_state()})
+                elif msg_type == "clear_compose":
+                    active_decoder.clear_compose()
                     await ws.send_json({"type": "state", **active_decoder.get_state()})
                 elif msg_type == "clear":
                     active_decoder.clear_text()

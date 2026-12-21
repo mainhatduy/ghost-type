@@ -2,6 +2,18 @@
 
 GhostType is a Proof of Concept (PoC) research project for decoding continuous 60 FPS MediaPipe hand-landmark trajectories into English text across diverse typing styles.
 
+Use [Mocap Studio](blender/Mocap.command) to synthesize from recorded hand movements. See the [motion research guide](research/typing_motion/README.md) for source attribution, the CC BY-NC 4.0 research restriction, replay, comparison and separate research exports.
+
+## Blender Studio and dataset generation
+
+Open [GhostType Studio](blender/README.md) for the two-hand Blender demo, per-keystroke editing, the versioned episode format and pilot results. On macOS, [GhostType.command](blender/GhostType.command) launches the demo with the add-on enabled for the session.
+
+```bash
+uv sync --locked
+uv run python -m research.sim_v1 batch outputs/ghosttype-pilot --config configs/pilot.json --workers 4
+uv run python -m research.sim_v1 audit outputs/ghosttype-pilot --replay
+```
+
 ## Locked PoC Specification
 
 - **Data Policy:** 100% clean, self-generated synthetic data for the PoC. Any future external non-commercial datasets are tagged as PoC research only.
@@ -24,7 +36,17 @@ See [GOAL.md](GOAL.md) for the full specification and phase roadmap.
   - `features.py` — Scale-normalized canonical hand-plane coordinates with velocity and acceleration derivatives.
   - `dataset.py` — Persona-disjoint episode generator and `.npz` + JSON metadata exporter.
   - `visualize.py` — Diagnostic comparison plot CLI (`outputs/sim_v1_sanity.png`).
+- `research/typeanywhere_v1/` — Keyboard-free Motion-Matching + TypeAnywhere (`CHI 2022`) neural pipeline:
+  - `corpus.py` — Donor-disjoint and phrase-disjoint `train` / `val` / `test` English corpora with automated zero-leakage and LM 5-gram checks.
+  - `features.py` — Strictly causal palm-invariant 459-dim motion feature extractor (batch and single-frame streaming parity, invariant to 2D translation and 180° rotation).
+  - `dataset.py` — Motion-Matching episode builder and on-the-fly 3D-to-2.5D camera/Desk-View noise PyTorch Dataset.
+  - `motion_model.py` — Compact streaming `CausalMotionConformer` (~3.6M params) with CTC, tap-peak, 10-finger, and 34-key heads.
+  - `contextual_decoder.py` — `MotionBertForTyping` (`google/bert_uncased_L-4_H-512_A-8` + finger/key adapters + top-3 candidate & transposition search).
+  - `pipeline.py` — Streaming `GhostTypeNeuralDecoder` with 2-frame causal peak detector, compose/commit buffer, and 3-finger chord backspace.
+  - `evaluate.py` — Stratified CER, WER, Tap F1, Finger Accuracy, and MacBook `p50`/`p95` latency benchmark (`--benchmark-local`).
+- `research/2026-12-21-typeanywhere-motion-v1/` — Experiment config, stratified metrics, and results summary.
 - `tests/test_sim_v1.py` — Unit tests and CPU throughput smoke benchmark.
+- `tests/test_typeanywhere_v1.py` — Leakage, feature invariance, streaming parity, and checkpoint tests.
 
 ## Quickstart
 
@@ -53,7 +75,9 @@ uv run pytest
 uv run python -m research.sim_v1.visualize --output outputs/sim_v1_sanity.png
 ```
 
-### 5. Run the MacBook Desk View Webcam PoC
+### 5. Run the Keyboard-Free MacBook Desk View Neural PoC
+
+The PoC uses `GhostTypeNeuralDecoder` (`CausalMotionConformer` + TypeAnywhere `MotionBertForTyping`) loaded from `~/.cache/ghost-type/models/typeanywhere_v1/` with **no virtual keyboard overlay or `F`/`J` calibration**.
 
 ```bash
 uv run python -m poc.desk_view
@@ -62,5 +86,11 @@ uv run ghosttype-poc --host 127.0.0.1 --port 8765
 ```
 
 Pass `--no-open` to skip opening the browser automatically. On first launch, the server caches `hand_landmarker.task` at `~/.cache/ghost-type/hand_landmarker.task` and serves it from `/assets/hand_landmarker.task`.
+
+To benchmark streaming latency on this MacBook:
+
+```bash
+uv run python -m research.typeanywhere_v1.evaluate --benchmark-local
+```
 
 **Native macOS Desk View support:** Chromium browsers (Chrome, Arc) do not expose `AVCaptureDevice.DeviceType.deskViewCamera` through `getUserMedia`. On macOS, `poc/desk_view` compiles and caches a lightweight AVFoundation Swift helper (`~/.cache/ghost-type/desk_view_capture-*`) so any browser can select and stream `MacBook Pro Desk View Camera (macOS Native)` via `/ws/native-camera`. When macOS prompts for camera access, grant permission to your terminal app in **System Settings → Privacy & Security → Camera**.

@@ -1,0 +1,67 @@
+{
+  "experiment": "2026-12-21-typeanywhere-motion-v1",
+  "seed": 20261221,
+  "data": {
+    "train_donors": ["221357", "915322", "216367"],
+    "val_donors": ["106194"],
+    "test_donors": ["173269"],
+    "train_episodes": 3000,
+    "train_breakdown": {
+      "motion_matching": 2250,
+      "idle": 150,
+      "procedural_sim_v1": 600
+    },
+    "val_episodes": 250,
+    "test_episodes": 250,
+    "train_phrases": 190,
+    "val_phrases": 50,
+    "test_phrases": 50,
+    "reprojection_ranges": {
+      "elevation_deg": [30.0, 84.0],
+      "azimuth_deg": [-20.0, 20.0],
+      "camera_distance": [0.35, 0.75]
+    },
+    "license": "How We Type derived episodes are CC BY-NC 4.0 research-only."
+  },
+  "features": {
+    "dim": 459,
+    "aspect_ratio": 1.7777777777777777,
+    "fps": 60.0,
+    "ema_alpha": 0.35,
+    "palm_invariant": true,
+    "virtual_keyboard": false
+  },
+  "stage1_motion_conformer": {
+    "d_model": 192,
+    "n_layers": 5,
+    "n_heads": 6,
+    "attn_window": 96,
+    "conv_kernel": 7,
+    "ffn_expansion": 3,
+    "dropout": 0.1,
+    "params": 3640358,
+    "epochs": 12,
+    "batch_size": 24,
+    "lr": 0.0012,
+    "tap_pos_weight": 6.0,
+    "best_val_loss": 9.1341
+  },
+  "stage2_motion_bert": {
+    "backbone": "google/bert_uncased_L-4_H-512_A-8",
+    "params": 29068321,
+    "lm_dataset": "Salesforce/wikitext (wikitext-103-raw-v1, train)",
+    "lm_pairs": 120000,
+    "key_dropout_prob": 0.35,
+    "steps": 1875,
+    "batch_size": 64,
+    "lr": 0.00005,
+    "best_val_loss": 0.0431
+  },
+  "modal": {
+    "profile": "redboyvn1789",
+    "volume": "ghosttype-research-vol",
+    "gpu": "L40S",
+    "precision": "bf16",
+    "budget_cap_usd": 3.0
+  }
+}
