@@ -27,6 +27,7 @@ const els = {
   statusState: document.getElementById("statusState"),
   errorBanner: document.getElementById("errorBanner"),
   video: document.getElementById("cameraVideo"),
+  sourceCanvas: document.getElementById("sourceCanvas"),
   canvas: document.getElementById("overlayCanvas"),
   countdownOverlay: document.getElementById("countdownOverlay"),
   typedText: document.getElementById("typedText"),
@@ -36,8 +37,10 @@ const els = {
 };
 
 const ctx = els.canvas.getContext("2d");
+const sourceCtx = els.sourceCanvas.getContext("2d");
 
 const WS_RECONNECT_MS = 1500;
+const NATIVE_PREFIX = "native:";
 
 const state = {
   running: false,
@@ -46,6 +49,12 @@ const state = {
   userPickedCamera: false,
   autoSwitchedToDeskView: false,
   stream: null,
+  nativeWs: null,
+  nativeMode: false,
+  nativeFrameBusy: false,
+  nativeHasFrame: false,
+  nativeIntentionalClose: false,
+  lastDetectTs: 0,
   landmarker: null,
   ws: null,
   reconnectTimer: null,
@@ -220,17 +229,60 @@ function sendWs(payload) {
   }
 }
 
-async function listCameras(activeDeviceId = "") {
-  if (!navigator.mediaDevices || !navigator.mediaDevices.enumerateDevices) {
-    return { preferredDeskViewId: "" };
+async function fetchNativeCameras() {
+  try {
+    const resp = await fetch("/api/native-cameras", { method: "GET" });
+    if (!resp.ok) {
+      return [];
+    }
+    const data = await resp.json();
+    return Array.isArray(data.cameras) ? data.cameras : [];
+  } catch {
+    return [];
   }
-  const devices = await navigator.mediaDevices.enumerateDevices();
-  const videoDevices = devices.filter((d) => d.kind === "videoinput");
+}
+
+async function listCameras(activeDeviceId = "") {
+  const nativeCameras = await fetchNativeCameras();
+  let videoDevices = [];
+  if (navigator.mediaDevices && navigator.mediaDevices.enumerateDevices) {
+    const devices = await navigator.mediaDevices.enumerateDevices();
+    videoDevices = devices.filter((d) => d.kind === "videoinput");
+  }
 
   const current = els.cameraSelect.value;
   els.cameraSelect.innerHTML = "";
 
-  if (videoDevices.length === 0) {
+  const availableValues = new Set();
+  let preferredNativeId = "";
+  for (const cam of nativeCameras) {
+    if (!cam || typeof cam.id !== "string" || !cam.id) {
+      continue;
+    }
+    const value = `${NATIVE_PREFIX}${cam.id}`;
+    const opt = document.createElement("option");
+    opt.value = value;
+    opt.textContent = `${cam.name || cam.id} (macOS Native)`;
+    els.cameraSelect.appendChild(opt);
+    availableValues.add(value);
+    if (!preferredNativeId) {
+      preferredNativeId = value;
+    }
+  }
+
+  let preferredBrowserDeskViewId = "";
+  videoDevices.forEach((device, idx) => {
+    const opt = document.createElement("option");
+    opt.value = device.deviceId;
+    opt.textContent = device.label || `Camera ${idx + 1}`;
+    els.cameraSelect.appendChild(opt);
+    availableValues.add(device.deviceId);
+    if (!preferredBrowserDeskViewId && /desk\s*view/i.test(opt.textContent)) {
+      preferredBrowserDeskViewId = device.deviceId;
+    }
+  });
+
+  if (availableValues.size === 0) {
     const opt = document.createElement("option");
     opt.value = "";
     opt.textContent = "No camera found";
@@ -238,23 +290,16 @@ async function listCameras(activeDeviceId = "") {
     return { preferredDeskViewId: "" };
   }
 
-  let preferredDeskViewId = "";
-  videoDevices.forEach((device, idx) => {
-    const opt = document.createElement("option");
-    opt.value = device.deviceId;
-    opt.textContent = device.label || `Camera ${idx + 1}`;
-    els.cameraSelect.appendChild(opt);
-    if (!preferredDeskViewId && /desk\s*view/i.test(opt.textContent)) {
-      preferredDeskViewId = device.deviceId;
-    }
-  });
+  const preferredDeskViewId = preferredNativeId || preferredBrowserDeskViewId;
 
-  if (activeDeviceId && videoDevices.some((d) => d.deviceId === activeDeviceId)) {
+  if (activeDeviceId && availableValues.has(activeDeviceId)) {
     els.cameraSelect.value = activeDeviceId;
-  } else if (preferredDeskViewId && !state.userPickedCamera) {
+  } else if (!state.userPickedCamera && preferredDeskViewId) {
     els.cameraSelect.value = preferredDeskViewId;
-  } else if (current && videoDevices.some((d) => d.deviceId === current)) {
+  } else if (current && availableValues.has(current)) {
     els.cameraSelect.value = current;
+  } else if (preferredDeskViewId) {
+    els.cameraSelect.value = preferredDeskViewId;
   }
 
   return { preferredDeskViewId };
@@ -310,6 +355,159 @@ async function loadLandmarker() {
   return state.landmarker;
 }
 
+function processDetectionResult(result, now) {
+  const rawHands = result.landmarks || [];
+  const transformedHands = rawHands.map(transformHand);
+  const transformedWorld = (result.worldLandmarks || []).map(transformWorldHand);
+  const handedness = (result.handedness || []).map((cats) =>
+    swapHandednessLabel((cats && cats[0] && cats[0].categoryName) || "")
+  );
+
+  state.lastHands = transformedHands;
+  updateHandsReadout(transformedHands.length);
+
+  sendWs({
+    type: "frame",
+    timestamp_ms: now,
+    hands: transformedHands,
+    world_landmarks: transformedWorld,
+    handedness,
+  });
+
+  state.fpsFrames += 1;
+  const elapsed = now - state.fpsStart;
+  if (elapsed >= 500) {
+    const fps = Math.round((state.fpsFrames * 1000) / elapsed);
+    els.statusFps.textContent = `${fps} FPS`;
+    state.fpsFrames = 0;
+    state.fpsStart = now;
+  }
+}
+
+async function handleNativeFrame(blob, ws) {
+  if (!state.running || state.nativeWs !== ws || state.nativeFrameBusy) {
+    return;
+  }
+  state.nativeFrameBusy = true;
+  let bitmap = null;
+  try {
+    bitmap = await createImageBitmap(blob);
+    if (!state.running || state.nativeWs !== ws) {
+      return;
+    }
+
+    const sizeChanged =
+      els.sourceCanvas.width !== bitmap.width ||
+      els.sourceCanvas.height !== bitmap.height ||
+      els.canvas.width !== bitmap.width ||
+      els.canvas.height !== bitmap.height;
+
+    if (sizeChanged) {
+      els.sourceCanvas.width = bitmap.width;
+      els.sourceCanvas.height = bitmap.height;
+      els.canvas.width = bitmap.width;
+      els.canvas.height = bitmap.height;
+      sendWs({ type: "config", config: { aspect_ratio: getAspectRatio() } });
+    }
+
+    sourceCtx.drawImage(bitmap, 0, 0);
+    state.nativeHasFrame = true;
+
+    const detectTs = Math.max(performance.now(), state.lastDetectTs + 1);
+    state.lastDetectTs = detectTs;
+    const result = state.landmarker.detectForVideo(els.sourceCanvas, detectTs);
+    processDetectionResult(result, detectTs);
+    drawFrame();
+  } catch (err) {
+    if (state.running && state.nativeWs === ws) {
+      setError(`Native camera frame error: ${err.message || err}`);
+    }
+  } finally {
+    if (bitmap) {
+      bitmap.close();
+    }
+    state.nativeFrameBusy = false;
+  }
+}
+
+function startNativeCamera(deviceId) {
+  const proto = window.location.protocol === "https:" ? "wss" : "ws";
+  const query = deviceId ? `?device_id=${encodeURIComponent(deviceId)}` : "";
+  const url = `${proto}://${window.location.host}/ws/native-camera${query}`;
+
+  state.nativeMode = true;
+  state.nativeHasFrame = false;
+  state.nativeFrameBusy = false;
+  state.nativeIntentionalClose = false;
+  state.running = true;
+  state.fpsFrames = 0;
+  state.fpsStart = performance.now();
+  els.toggleCamera.textContent = "Stop";
+  setStatusState("connecting");
+
+  const ws = new WebSocket(url);
+  ws.binaryType = "blob";
+
+  ws.addEventListener("open", () => {
+    if (state.nativeWs !== ws) {
+      return;
+    }
+    setStatusState("running");
+    if (!state.ws) {
+      connectWebSocket();
+    } else {
+      sendWs({ type: "config", config: { aspect_ratio: getAspectRatio() } });
+    }
+  });
+
+  ws.addEventListener("message", (event) => {
+    if (state.nativeWs !== ws) {
+      return;
+    }
+    if (event.data instanceof Blob) {
+      handleNativeFrame(event.data, ws);
+      return;
+    }
+    if (typeof event.data === "string") {
+      try {
+        const msg = JSON.parse(event.data);
+        if (msg.type === "error" && msg.error) {
+          setError(msg.error);
+          setStatusState("error");
+        }
+      } catch {
+        // Ignore malformed control payload.
+      }
+    }
+  });
+
+  ws.addEventListener("error", () => {
+    if (state.nativeWs === ws && !state.nativeIntentionalClose) {
+      setError("Native Desk View camera WebSocket error.");
+      setStatusState("error");
+    }
+  });
+
+  ws.addEventListener("close", (event) => {
+    if (state.nativeWs !== ws) {
+      return;
+    }
+    state.nativeWs = null;
+    const unexpected = !state.nativeIntentionalClose && state.running;
+    if (unexpected) {
+      if (!els.errorBanner.textContent) {
+        setError(
+          `Native Desk View camera stream closed unexpectedly (code ${event.code}).`
+        );
+      }
+      stopCamera();
+      setStatusState("error");
+    }
+  });
+
+  state.nativeWs = ws;
+}
+
 async function startCamera() {
   setError("");
   try {
@@ -321,6 +519,14 @@ async function startCamera() {
   }
 
   const selectedId = els.cameraSelect.value;
+  if (selectedId && selectedId.startsWith(NATIVE_PREFIX)) {
+    startNativeCamera(selectedId.slice(NATIVE_PREFIX.length));
+    return;
+  }
+
+  state.nativeMode = false;
+  state.nativeHasFrame = false;
+
   const baseVideo = {
     width: { ideal: 1280 },
     height: { ideal: 720 },
@@ -389,6 +595,15 @@ function stopCamera() {
     cancelAnimationFrame(state.rafId);
     state.rafId = null;
   }
+  if (state.nativeWs) {
+    state.nativeIntentionalClose = true;
+    const ws = state.nativeWs;
+    state.nativeWs = null;
+    ws.close();
+  }
+  state.nativeMode = false;
+  state.nativeHasFrame = false;
+  state.nativeFrameBusy = false;
   if (state.stream) {
     for (const track of state.stream.getTracks()) {
       track.stop();
@@ -507,11 +722,18 @@ function drawFrame() {
 
   ctx.clearRect(0, 0, w, h);
 
-  if (state.running && els.video.readyState >= 2) {
+  const source =
+    state.running && state.nativeMode && state.nativeHasFrame
+      ? els.sourceCanvas
+      : state.running && !state.nativeMode && els.video.readyState >= 2
+        ? els.video
+        : null;
+
+  if (source) {
     ctx.save();
     ctx.translate(state.flipH ? w : 0, state.flipV ? h : 0);
     ctx.scale(state.flipH ? -1 : 1, state.flipV ? -1 : 1);
-    ctx.drawImage(els.video, 0, 0, w, h);
+    ctx.drawImage(source, 0, 0, w, h);
     ctx.restore();
   } else {
     ctx.fillStyle = "#0b0e14";
@@ -523,41 +745,17 @@ function drawFrame() {
 }
 
 function loop() {
-  if (!state.running) {
+  if (!state.running || state.nativeMode) {
     return;
   }
 
   const now = performance.now();
   if (els.video.readyState >= 2 && els.video.currentTime !== state.lastVideoTime) {
     state.lastVideoTime = els.video.currentTime;
-    const result = state.landmarker.detectForVideo(els.video, now);
-
-    const rawHands = result.landmarks || [];
-    const transformedHands = rawHands.map(transformHand);
-    const transformedWorld = (result.worldLandmarks || []).map(transformWorldHand);
-    const handedness = (result.handedness || []).map((cats) =>
-      swapHandednessLabel((cats && cats[0] && cats[0].categoryName) || "")
-    );
-
-    state.lastHands = transformedHands;
-    updateHandsReadout(transformedHands.length);
-
-    sendWs({
-      type: "frame",
-      timestamp_ms: now,
-      hands: transformedHands,
-      world_landmarks: transformedWorld,
-      handedness,
-    });
-
-    state.fpsFrames += 1;
-    const elapsed = now - state.fpsStart;
-    if (elapsed >= 500) {
-      const fps = Math.round((state.fpsFrames * 1000) / elapsed);
-      els.statusFps.textContent = `${fps} FPS`;
-      state.fpsFrames = 0;
-      state.fpsStart = now;
-    }
+    const detectTs = Math.max(now, state.lastDetectTs + 1);
+    state.lastDetectTs = detectTs;
+    const result = state.landmarker.detectForVideo(els.video, detectTs);
+    processDetectionResult(result, detectTs);
   }
 
   drawFrame();
@@ -666,6 +864,14 @@ function bindEvents() {
   els.clearBtn.addEventListener("click", () => {
     sendWs({ type: "clear" });
   });
+
+  if (navigator.mediaDevices && typeof navigator.mediaDevices.addEventListener === "function") {
+    navigator.mediaDevices.addEventListener("devicechange", () => {
+      listCameras(state.nativeMode ? els.cameraSelect.value : getActiveDeviceId(state.stream)).catch(
+        () => {}
+      );
+    });
+  }
 }
 
 bindEvents();
