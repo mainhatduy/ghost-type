@@ -248,6 +248,7 @@ class CausalMotionConformer(nn.Module):
             "num_finger_classes": num_finger_classes,
             "num_key_classes": num_key_classes,
         }
+        self.input_dim = int(input_dim)
         self.d_model = d_model
         self.n_layers = n_layers
         self.n_heads = n_heads

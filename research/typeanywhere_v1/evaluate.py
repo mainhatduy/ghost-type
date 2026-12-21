@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import time
 from collections import defaultdict
 from pathlib import Path
@@ -741,7 +742,8 @@ def evaluate_real_hwt_phrases(
         world = ph["world"]
         base_present = ph.get("present", np.ones((world.shape[0], 2), dtype=bool))
         lm, pres, _, _ = observe(world, base_present, rng, cfg)
-        feats = extract_motion_features(lm, pres)
+        inc_desk = int(getattr(motion_model, "input_dim", 665)) >= 665
+        feats = extract_motion_features(lm, pres, include_desk_splay=inc_desk)
         x = torch.from_numpy(feats).unsqueeze(0).to(dev)
         out = motion_model(x)
         ctc_logits = out["ctc_logits"][0].float()
@@ -885,6 +887,273 @@ def evaluate_real_hwt_phrases(
         out_d["model_f_cer"] = round(f_cer / n, 4)
         out_d["model_f_wer"] = round(f_wer / n, 4)
     return out_d
+
+
+def apply_desk_view_splay_world(
+    world: np.ndarray,
+    *,
+    left_yaw_deg: float = 28.0,
+    right_yaw_deg: float = -30.0,
+    narrow_spacing_m: float = 0.045,
+) -> np.ndarray:
+    """Apply fixed ergonomic V-splay yaw and narrow inter-hand spacing to 3D world coords."""
+    out = world.astype(np.float32).copy()
+    n_hands = min(2, out.shape[1])
+    for h, yaw_deg in enumerate((left_yaw_deg, right_yaw_deg)[:n_hands]):
+        rz = math.radians(float(yaw_deg))
+        cz, sz = math.cos(rz), math.sin(rz)
+        rot_z = np.array([[cz, -sz, 0.0], [sz, cz, 0.0], [0.0, 0.0, 1.0]], dtype=np.float32)
+        pivot = np.nanmedian(out[:, h, [0, 5, 9, 13, 17], :].mean(axis=1), axis=0)
+        pivot = np.where(np.isfinite(pivot), pivot, out[0, h, 0, :])
+        dx = (0.5 * narrow_spacing_m) if h == 0 else (-0.5 * narrow_spacing_m)
+        shift = np.array([dx, 0.0, 0.0], dtype=np.float32)
+        out[:, h, :, :] = (
+            (out[:, h, :, :] - pivot[None, None, :]) @ rot_z.T
+            + pivot[None, None, :]
+            + shift[None, None, :]
+        )
+    return out
+
+
+def _subsample_stream_for_fps(
+    landmarks: np.ndarray,
+    present: np.ndarray,
+    *,
+    src_fps: float = 60.0,
+    dst_fps: float = 28.0,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Subsample a 60 Hz sequence to `dst_fps` via linear interpolation with timestamps."""
+    t_len = int(landmarks.shape[0])
+    if t_len == 0:
+        return landmarks, present, np.zeros(0, dtype=np.float64)
+    duration = (t_len - 1) / src_fps
+    n_dst = max(2, int(math.floor(duration * dst_fps)) + 1)
+    ts = np.arange(n_dst, dtype=np.float64) / dst_fps
+    src_pos = np.clip(ts * src_fps, 0.0, float(t_len - 1))
+    out_lm = np.zeros((n_dst, 2, 21, 3), dtype=np.float32)
+    out_pr = np.zeros((n_dst, 2), dtype=bool)
+    for i, sp in enumerate(src_pos):
+        i0 = int(math.floor(sp))
+        i1 = min(i0 + 1, t_len - 1)
+        alpha = float(sp - i0)
+        for h in range(2):
+            p0 = bool(present[i0, h])
+            p1 = bool(present[i1, h])
+            if p0 and p1:
+                out_lm[i, h] = (1.0 - alpha) * landmarks[i0, h] + alpha * landmarks[i1, h]
+                out_pr[i, h] = True
+            elif p0 and alpha < 0.5:
+                out_lm[i, h] = landmarks[i0, h]
+                out_pr[i, h] = True
+            elif p1 and alpha >= 0.5:
+                out_lm[i, h] = landmarks[i1, h]
+                out_pr[i, h] = True
+    return out_lm, out_pr, ts
+
+
+@torch.no_grad()
+def evaluate_angled_desk_view_stress(
+    motion_model: CausalMotionConformer,
+    lattice_decoder: Any,
+    *,
+    data_dir: Path | str | None = None,
+    donor: str = "173269",
+    device: torch.device | str = "cpu",
+    max_synth_episodes: int = 80,
+    max_real_phrases: int = 25,
+    left_yaw_deg: float = 28.0,
+    right_yaw_deg: float = -30.0,
+    narrow_spacing_m: float = 0.045,
+    elevation_deg: float = 88.0,
+    z_scale: float = -0.25,
+    camera_fps: float = 28.0,
+    event_threshold: float = 0.35,
+    same_finger_min_gap: int = 4,
+    use_resampler: bool = True,
+) -> dict[str, Any]:
+    """Stress-test angled overhead Desk View (+28°/-30° V-splay, -4.5cm, 88°, z=-0.25, 28 FPS)."""
+    from research.sim_v1.noise import CameraNoiseConfig, observe
+
+    dev = torch.device(device)
+    motion_model.to(dev).eval()
+    cfg = CameraNoiseConfig(
+        elevation_deg=elevation_deg,
+        azimuth_deg=0.0,
+        camera_distance=0.52,
+        sigma_xy=0.0018,
+        sigma_z=0.0065,
+        frame_dropout_prob=0.0,
+        landmark_dropout_prob=0.0,
+        handedness_flicker_prob=0.0,
+        skip_prob=0.0,
+    )
+    include_desk = int(getattr(motion_model, "input_dim", 665)) >= 665
+    decoder = GhostTypeNeuralDecoder(
+        motion_model=motion_model,
+        bert_model=lattice_decoder,
+        device=dev,
+        event_threshold=event_threshold,
+        tap_threshold=event_threshold,
+        min_tap_gap_frames=same_finger_min_gap,
+        max_compose_taps=64,
+        max_editable_words=64,
+        auto_redecode=False,
+    )
+
+    def _run_world_items(items: list[dict[str, Any]], seed_base: int) -> dict[str, Any]:
+        rng = np.random.default_rng(seed_base)
+        tp = fp = fn = fok = ftot = 0
+        cer_sum = wer_sum = 0.0
+        for item in items:
+            world_s = apply_desk_view_splay_world(
+                item["world"],
+                left_yaw_deg=left_yaw_deg,
+                right_yaw_deg=right_yaw_deg,
+                narrow_spacing_m=narrow_spacing_m,
+            )
+            base_pr = item.get("present", np.ones((world_s.shape[0], 2), dtype=bool))
+            lm, pres, _, _ = observe(world_s, base_pr, rng, cfg)
+            lm = lm.copy()
+            lm[..., 2] = lm[..., 2] * float(z_scale)
+            lm_fps, pr_fps, ts_fps = _subsample_stream_for_fps(
+                lm, pres, src_fps=60.0, dst_fps=camera_fps
+            )
+
+            decoder.reset_stream()
+            decoder.clear_all()
+            if use_resampler:
+                for i in range(lm_fps.shape[0]):
+                    decoder.step(lm_fps[i], pr_fps[i], timestamp_s=float(ts_fps[i]))
+            else:
+                for i in range(lm_fps.shape[0]):
+                    decoder.step(lm_fps[i], pr_fps[i], timestamp_s=None)
+
+            if decoder.tap_buffer:
+                decoder._redecode_compose()
+            pred_text = (decoder.committed_text + " " + decoder.compose_text).strip()
+            ref_text = item["text"].strip().lower()
+            cer_sum += compute_cer(pred_text, ref_text)
+            wer_sum += compute_wer(pred_text, ref_text)
+
+            # Tap/finger scoring on resampled 60 Hz stream for apples-to-apples GT peak matching
+            feats = extract_motion_features(lm, pres, include_desk_splay=include_desk)
+            x = torch.from_numpy(feats).unsqueeze(0).to(dev)
+            out = motion_model(x)
+            ftap_p = torch.sigmoid(out["finger_tap_logits"][0]).float().cpu().numpy()
+            fcls_p = F.softmax(out["finger_logits"][0].float(), dim=-1).cpu().numpy()
+            key_l = out["key_logits"][0].float().cpu().numpy()
+            evs = detect_per_finger_taps(
+                ftap_p,
+                fcls_p,
+                key_l,
+                threshold=event_threshold,
+                same_finger_min_gap=same_finger_min_gap,
+            )
+            t_i, fp_i, fn_i, ok_i, tot_i = match_peaks_and_score(
+                [e["frame"] for e in evs],
+                item["gt_peaks"],
+                [e["finger_id"] for e in evs],
+                item["gt_fingers"],
+            )
+            tp += t_i
+            fp += fp_i
+            fn += fn_i
+            fok += ok_i
+            ftot += tot_i
+
+        n = max(len(items), 1)
+        prec = tp / max(tp + fp, 1)
+        rec = tp / max(tp + fn, 1)
+        f1 = 2 * prec * rec / max(prec + rec, 1e-8)
+        return {
+            "num_items": len(items),
+            "tap_precision": round(prec, 4),
+            "tap_recall": round(rec, 4),
+            "tap_f1": round(f1, 4),
+            "finger_acc": round(fok / max(ftot, 1), 4),
+            "cer": round(cer_sum / n, 4),
+            "wer": round(wer_sum / n, 4),
+        }
+
+    result: dict[str, Any] = {
+        "config": {
+            "left_yaw_deg": left_yaw_deg,
+            "right_yaw_deg": right_yaw_deg,
+            "narrow_spacing_m": narrow_spacing_m,
+            "elevation_deg": elevation_deg,
+            "z_scale": z_scale,
+            "camera_fps": camera_fps,
+            "event_threshold": event_threshold,
+            "use_resampler": use_resampler,
+            "input_dim": int(getattr(motion_model, "input_dim", 665)),
+        }
+    }
+
+    if data_dir is not None:
+        ddir = Path(data_dir)
+        manifest = json.loads((ddir / "manifest.json").read_text(encoding="utf-8"))
+        recs = manifest["splits"]["test"][:max_synth_episodes]
+        synth_items: list[dict[str, Any]] = []
+        for rec in recs:
+            with np.load(ddir / rec["path"], allow_pickle=False) as d:
+                synth_items.append(
+                    {
+                        "world": d["world_xyz_m"],
+                        "present": d["hand_present"],
+                        "gt_peaks": [int(p) for p in d["frame_peak"]],
+                        "gt_fingers": [int(f) for f in d["finger_id"]],
+                        "text": rec["text"],
+                    }
+                )
+        result["blind_test_stress"] = _run_world_items(synth_items, seed_base=991001)
+
+    npz_candidates = (
+        Path("outputs/reference") / f"{donor}.npz",
+        Path("/app/outputs/reference") / f"{donor}.npz",
+        Path("/vol/reference") / f"{donor}.npz",
+    )
+    npz_path = next((p for p in npz_candidates if p.exists()), None)
+    if npz_path is not None:
+        with np.load(npz_path, allow_pickle=False) as d:
+            world_all = d["world"]
+            valid_all = d["valid"]
+            frames_arr = d["frame"]
+            tokens_arr = d["token"]
+            fingers_arr = d["finger"]
+            phrase_arr = d["phrase"]
+        by_pid: dict[int, list[int]] = defaultdict(list)
+        for idx, pid in enumerate(phrase_arr):
+            by_pid[int(pid)].append(idx)
+        real_items: list[dict[str, Any]] = []
+        for pid in sorted(by_pid.keys()):
+            idxs = sorted(by_pid[pid], key=lambda i: int(frames_arr[i]))
+            toks = [str(tokens_arr[i]).lower() for i in idxs]
+            if any(t in ("backspace", "bksp", "delete", "enter", "return") for t in toks):
+                continue
+            chars: list[str] = []
+            ok = True
+            for t in toks:
+                if t == "space":
+                    chars.append(" ")
+                elif len(t) == 1:
+                    chars.append(t)
+                else:
+                    ok = False
+                    break
+            if not ok or not (15 <= len(chars) <= 50):
+                continue
+            ph_60 = _hwt_240_to_60_phrase(
+                world_all, valid_all, frames_arr, fingers_arr, idxs, pad_240=48
+            )
+            if ph_60 is None:
+                continue
+            ph_60["text"] = "".join(chars)
+            real_items.append(ph_60)
+            if len(real_items) >= max_real_phrases:
+                break
+        result["real_hwt_stress"] = _run_world_items(real_items, seed_base=992002)
+
+    return result
 
 
 def benchmark_local_latency(

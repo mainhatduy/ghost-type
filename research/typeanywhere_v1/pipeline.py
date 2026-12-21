@@ -213,6 +213,7 @@ class GhostTypeNeuralDecoder:
         max_compose_taps: int = 64,
         max_editable_words: int = 3,
         ctc_buffer_frames: int = 360,
+        auto_redecode: bool = True,
     ) -> None:
         self.motion_model = motion_model
         self.bert_model = bert_model
@@ -220,6 +221,7 @@ class GhostTypeNeuralDecoder:
         self.is_v2_lattice = isinstance(bert_model, WordLatticeLMDecoder)
         self.is_v2_motion = self.is_v2_word_lm or self.is_v2_lattice
         self.max_editable_words = int(max_editable_words)
+        self.auto_redecode = bool(auto_redecode)
         self.tokenizer = tokenizer
         self.device = torch.device(device)
         self.tap_threshold = float(tap_threshold)
@@ -237,10 +239,12 @@ class GhostTypeNeuralDecoder:
         self.motion_model.to(self.device).eval()
         self.bert_model.to(self.device).eval()
 
+        include_desk_splay = int(getattr(self.motion_model, "input_dim", 665)) >= 665
         self.features = PalmInvariantMotionFeatures(
             aspect_ratio=aspect_ratio,
             fps=fps,
             mirrored=mirrored,
+            include_desk_splay=include_desk_splay,
         )
         self.state: ConformerStreamState = self.motion_model.init_state(
             batch_size=1,
@@ -255,6 +259,13 @@ class GhostTypeNeuralDecoder:
         self._last_tap_frame: int = -100
         self._last_finger_frame: list[int] = [-100] * 10
         self._frame_idx: int = 0
+
+        # Causal 60 Hz timestamp landmark resampler state (v2.3)
+        self._prev_raw_ts: float | None = None
+        self._prev_raw_landmarks: np.ndarray | None = None
+        self._prev_raw_present: np.ndarray | None = None
+        self._resampled_ts: float | None = None
+        self._last_tap_prob: float = 0.0
 
         # Recent tap times for 3-finger simultaneous chord backspace detection
         self._recent_taps: deque[tuple[float, int]] = deque(maxlen=8)
@@ -329,6 +340,11 @@ class GhostTypeNeuralDecoder:
         self._last_tap_frame = -100
         self._last_finger_frame = [-100] * 10
         self._frame_idx = 0
+        self._prev_raw_ts = None
+        self._prev_raw_landmarks = None
+        self._prev_raw_present = None
+        self._resampled_ts = None
+        self._last_tap_prob = 0.0
 
     def clear_compose(self) -> None:
         self.tap_buffer.clear()
@@ -481,19 +497,16 @@ class GhostTypeNeuralDecoder:
         elif self.committed_text:
             self.committed_text = self.committed_text[:-1]
 
-    @torch.no_grad()
-    def step(
+    def _step_tick(
         self,
         landmarks_frame: np.ndarray,
         present_frame: np.ndarray,
-        *,
-        timestamp_s: float | None = None,
+        ts: float,
     ) -> DecodeStepResult:
-        """Process one 60 FPS frame `(2, 21, 3)` + `(2,)` causally."""
+        """Advance the causal 60 Hz feature + Conformer + tap decoder by exactly one tick."""
         t0 = time.perf_counter()
         frame_idx = self._frame_idx
         self._frame_idx += 1
-        ts = timestamp_s if timestamp_s is not None else frame_idx / self.fps
 
         feat = self.features.step(landmarks_frame, present_frame)
         feat_t = torch.from_numpy(feat).to(self.device).unsqueeze(0)
@@ -602,9 +615,10 @@ class GhostTypeNeuralDecoder:
                         if len(self.tap_buffer) > self.max_compose_taps:
                             self.tap_buffer = self.tap_buffer[-self.max_compose_taps :]
                         events.append(f"tap:{fname}:{PRINTABLE_TOKENS[int(np.argmax(kp33))]}")
-                if tap_detected:
+                if tap_detected and self.auto_redecode:
                     self._redecode_compose()
 
+        self._last_tap_prob = tap_prob
         latency_ms = (time.perf_counter() - t0) * 1000.0
         return DecodeStepResult(
             frame=frame_idx,
@@ -618,4 +632,106 @@ class GhostTypeNeuralDecoder:
             latency_ms=latency_ms,
             backspace_chord=backspace_chord,
             events=events,
+        )
+
+    @torch.no_grad()
+    def step(
+        self,
+        landmarks_frame: np.ndarray,
+        present_frame: np.ndarray,
+        *,
+        timestamp_s: float | None = None,
+    ) -> DecodeStepResult:
+        """Process one camera frame `(2, 21, 3)` + `(2,)` with causal 60 Hz resampling."""
+        lm_now = np.asarray(landmarks_frame, dtype=np.float32)
+        pr_now = np.asarray(present_frame, dtype=bool)
+        if timestamp_s is None:
+            return self._step_tick(lm_now, pr_now, self._frame_idx / self.fps)
+
+        ts_now = float(timestamp_s)
+        prev_ts = self._prev_raw_ts
+        prev_lm = self._prev_raw_landmarks
+        prev_pr = self._prev_raw_present
+        if prev_ts is None or prev_lm is None or prev_pr is None:
+            self._prev_raw_ts = ts_now
+            self._prev_raw_landmarks = lm_now.copy()
+            self._prev_raw_present = pr_now.copy()
+            self._resampled_ts = ts_now
+            return self._step_tick(lm_now, pr_now, ts_now)
+
+        dt_raw = ts_now - prev_ts
+        if dt_raw <= 0.004 or dt_raw >= 0.250 or (0.014 <= dt_raw <= 0.020):
+            # Discontinuity or native ~60 Hz cadence: run one direct tick with zero overhead
+            self._prev_raw_ts = ts_now
+            self._prev_raw_landmarks = lm_now.copy()
+            self._prev_raw_present = pr_now.copy()
+            self._resampled_ts = ts_now
+            return self._step_tick(lm_now, pr_now, ts_now)
+
+        t0 = time.perf_counter()
+        tick_dt = 1.0 / self.fps
+        if self._resampled_ts is None:
+            self._resampled_ts = prev_ts
+        next_ts = self._resampled_ts + tick_dt
+        sub_results: list[DecodeStepResult] = []
+        while next_ts <= ts_now + 1e-6 and len(sub_results) < 4:
+            alpha = float(np.clip((next_ts - prev_ts) / dt_raw, 0.0, 1.0))
+            interp_lm = np.zeros_like(lm_now)
+            interp_pr = np.zeros(2, dtype=bool)
+            for h in range(2):
+                p0 = bool(prev_pr[h])
+                p1 = bool(pr_now[h])
+                if p0 and p1:
+                    interp_lm[h] = (1.0 - alpha) * prev_lm[h] + alpha * lm_now[h]
+                    interp_pr[h] = True
+                elif p0 and alpha < 0.5:
+                    interp_lm[h] = prev_lm[h]
+                    interp_pr[h] = True
+                elif p1 and alpha >= 0.5:
+                    interp_lm[h] = lm_now[h]
+                    interp_pr[h] = True
+            sub_results.append(self._step_tick(interp_lm, interp_pr, next_ts))
+            self._resampled_ts = next_ts
+            next_ts += tick_dt
+
+        # Avoid stalling behind after extreme frame drop (>4 ticks)
+        if (ts_now - self._resampled_ts) > 4.0 * tick_dt:
+            self._resampled_ts = ts_now
+
+        self._prev_raw_ts = ts_now
+        self._prev_raw_landmarks = lm_now.copy()
+        self._prev_raw_present = pr_now.copy()
+
+        if not sub_results:
+            return DecodeStepResult(
+                frame=max(self._frame_idx - 1, 0),
+                tap_detected=False,
+                tap_event=None,
+                tap_prob=self._last_tap_prob,
+                last_finger=self.last_finger,
+                compose_text=self.compose_text,
+                candidates=list(self.candidates),
+                committed_text=self.committed_text,
+                latency_ms=(time.perf_counter() - t0) * 1000.0,
+                backspace_chord=False,
+                events=[],
+            )
+
+        last_res = sub_results[-1]
+        any_tap = any(r.tap_detected for r in sub_results)
+        any_bs = any(r.backspace_chord for r in sub_results)
+        last_tap_ev = next((r.tap_event for r in reversed(sub_results) if r.tap_event), None)
+        merged_events = [ev for r in sub_results for ev in r.events]
+        return DecodeStepResult(
+            frame=last_res.frame,
+            tap_detected=any_tap,
+            tap_event=last_tap_ev,
+            tap_prob=last_res.tap_prob,
+            last_finger=last_res.last_finger,
+            compose_text=last_res.compose_text,
+            candidates=last_res.candidates,
+            committed_text=last_res.committed_text,
+            latency_ms=(time.perf_counter() - t0) * 1000.0,
+            backspace_chord=any_bs,
+            events=merged_events,
         )

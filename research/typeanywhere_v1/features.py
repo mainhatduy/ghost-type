@@ -46,12 +46,22 @@ DIGIT_BEND_TRIPLES: tuple[tuple[int, int, int], ...] = (
 #   bend_vel / (dt * 8.0):              15   (offset 210..225)
 #   jvalid:                             21   (offset 225..246)
 #   pts_dev / 0.6:              21 * 3 = 63  (offset 246..309)
-# Two hands (2 * 309 = 618) + inter-hand wrist vector (3) = 621
+# Two hands (2 * 309 = 618) + inter-hand wrist vector (3) = 621 (v2.2 base)
+# v2.3 desk-axis V-splay alignment features (per hand, 22 floats):
+#   [cos(theta_h), sin(theta_h)]:            2
+#   desk-aligned 2D fingertip reach dev:    10  (5 tips * 2)
+#   desk-aligned 2D fingertip vel:          10  (5 tips * 2)
+# Total v2.3 FEATURE_DIM = 621 + 2 * 22 = 665
 PER_HAND_DIM = 309
 PTS_DEV_OFFSET = 246
 WRIST_DISP_OFFSET = 192
 INTER_HAND_DIM = 3
-FEATURE_DIM = 2 * PER_HAND_DIM + INTER_HAND_DIM  # 621
+BASE_FEATURE_DIM = 2 * PER_HAND_DIM + INTER_HAND_DIM  # 621 (v2.2 compat)
+FINGERTIP_INDICES: tuple[int, ...] = (THUMB_TIP, INDEX_TIP, MIDDLE_TIP, RING_TIP, PINKY_TIP)
+DESK_SPLAY_PER_HAND_DIM = 22  # 2 angle + 10 reach dev + 10 vel
+DESK_SPLAY_DIM = 2 * DESK_SPLAY_PER_HAND_DIM  # 44
+FEATURE_DIM = BASE_FEATURE_DIM + DESK_SPLAY_DIM  # 665 (v2.3)
+_MAX_SPLAY_RAD = float(np.deg2rad(50.0))
 
 _EPS = 1e-6
 _FEAT_CLAMP = 4.0
@@ -172,6 +182,7 @@ class PalmInvariantMotionFeatures:
         home_alpha: float = 0.012,
         rest_alpha: float = 0.015,
         mirrored: bool = False,
+        include_desk_splay: bool = True,
     ) -> None:
         self.aspect_ratio = float(aspect_ratio)
         self.fps = float(fps)
@@ -181,6 +192,8 @@ class PalmInvariantMotionFeatures:
         self.home_alpha = float(home_alpha)
         self.rest_alpha = float(rest_alpha)
         self.mirrored = bool(mirrored)
+        self.include_desk_splay = bool(include_desk_splay)
+        self.feature_dim = FEATURE_DIM if self.include_desk_splay else BASE_FEATURE_DIM
         self.reset()
 
     def reset(self) -> None:
@@ -194,6 +207,8 @@ class PalmInvariantMotionFeatures:
         self._prev_local_pos: list[np.ndarray | None] = [None, None]
         self._prev2_local_pos: list[np.ndarray | None] = [None, None]
         self._prev_bends: list[np.ndarray | None] = [None, None]
+        self._ema_desk_tip_rest: list[np.ndarray | None] = [None, None]
+        self._prev_desk_tip: list[np.ndarray | None] = [None, None]
 
     def _assign_slots(
         self,
@@ -284,10 +299,11 @@ class PalmInvariantMotionFeatures:
         present = np.asarray(present_frame, dtype=bool)
         assigned_iso, assigned_valid = self._assign_slots(hands_iso, present)
 
-        feat = np.zeros(FEATURE_DIM, dtype=np.float32)
+        feat = np.zeros(self.feature_dim, dtype=np.float32)
         bases: list[np.ndarray | None] = [None, None]
         scales: list[float] = [0.0, 0.0]
         wrists: list[np.ndarray | None] = [None, None]
+        valid_hands: list[np.ndarray | None] = [None, None]
 
         dt = self.dt
         v1_scale = dt * 8.0
@@ -302,6 +318,7 @@ class PalmInvariantMotionFeatures:
                 self._prev_local_pos[h] = None
                 self._prev2_local_pos[h] = None
                 self._prev_bends[h] = None
+                self._prev_desk_tip[h] = None
                 continue
 
             hand = assigned_iso[h]
@@ -324,6 +341,7 @@ class PalmInvariantMotionFeatures:
 
             wrist = hand[WRIST]
             wrists[h] = wrist
+            valid_hands[h] = hand
 
             # Transform joints to palm-local frame scaled by palm width
             pts_local = ((hand - wrist[None, :]) @ basis.T) / scale
@@ -453,15 +471,92 @@ class PalmInvariantMotionFeatures:
             mean_basis = np.stack([ex, ey, ez], axis=0).astype(np.float32)
             mean_scale = max(0.5 * (scales[0] + scales[1]), 1e-3)
             inter = ((wrists[1] - wrists[0]) @ mean_basis.T) / (mean_scale * 4.0)
-            feat[2 * PER_HAND_DIM :] = np.clip(inter, -_FEAT_CLAMP, _FEAT_CLAMP).astype(np.float32)
+            feat[2 * PER_HAND_DIM : BASE_FEATURE_DIM] = np.clip(
+                inter, -_FEAT_CLAMP, _FEAT_CLAMP
+            ).astype(np.float32)
+
+        # v2.3: Desk-axis V-splay de-rotation features (44 floats at offset 621..665).
+        # Uses slow causal wrist anchors to align fingertip reach/velocity with user desk axes.
+        if (
+            self.include_desk_splay
+            and self._ema_wrist_home[0] is not None
+            and self._ema_wrist_home[1] is not None
+        ):
+            diff_xy = self._ema_wrist_home[1][:2] - self._ema_wrist_home[0][:2]
+            nd = float(np.linalg.norm(diff_xy))
+            if nd > 1e-4:
+                u_desk_x = (diff_xy / nd).astype(np.float32)
+                cand_y = np.array([-u_desk_x[1], u_desk_x[0]], dtype=np.float32)
+                ref_y = np.zeros(2, dtype=np.float32)
+                if bases[0] is not None:
+                    ref_y += bases[0][1, :2]
+                if bases[1] is not None:
+                    ref_y += bases[1][1, :2]
+                if float(np.dot(ref_y, cand_y)) < 0.0:
+                    cand_y = -cand_y
+                u_desk_y = cand_y
+                desk_rot = np.stack([u_desk_x, u_desk_y], axis=0)  # (2, 2)
+
+                tip_idx = list(FINGERTIP_INDICES)
+                for h in range(2):
+                    hand_h = valid_hands[h]
+                    basis_h = bases[h]
+                    wrist_h = wrists[h]
+                    if hand_h is None or basis_h is None or wrist_h is None:
+                        continue
+                    f2d = basis_h[1, :2].astype(np.float32)
+                    nf = float(np.linalg.norm(f2d))
+                    if nf > _EPS:
+                        f2d = f2d / nf
+                        sin_t = float(u_desk_y[0] * f2d[1] - u_desk_y[1] * f2d[0])
+                        cos_t = float(u_desk_y[0] * f2d[0] + u_desk_y[1] * f2d[1])
+                        theta = float(
+                            np.clip(np.arctan2(sin_t, cos_t), -_MAX_SPLAY_RAD, _MAX_SPLAY_RAD)
+                        )
+                    else:
+                        theta = 0.0
+
+                    sc = max(scales[h], 1e-3)
+                    # Fingertip 2D coordinates relative to wrist in desk-aligned unit frame
+                    tip_rel_xy = (hand_h[tip_idx, :2] - wrist_h[None, :2]) / sc  # (5, 2)
+                    tip_desk = (tip_rel_xy @ desk_rot.T).astype(np.float32)  # (5, 2)
+
+                    if self._ema_desk_tip_rest[h] is None:
+                        self._ema_desk_tip_rest[h] = tip_desk.copy()
+                    else:
+                        ra = self.rest_alpha
+                        self._ema_desk_tip_rest[h] = (
+                            (1.0 - ra) * self._ema_desk_tip_rest[h] + ra * tip_desk
+                        ).astype(np.float32)
+                    desk_dev = np.clip(
+                        (tip_desk - self._ema_desk_tip_rest[h]) / 0.6,
+                        -_FEAT_CLAMP,
+                        _FEAT_CLAMP,
+                    ).reshape(-1)
+
+                    if self._prev_desk_tip[h] is None:
+                        desk_vel = np.zeros(10, dtype=np.float32)
+                    else:
+                        desk_vel = np.clip(
+                            (tip_desk - self._prev_desk_tip[h]) / v1_scale,
+                            -_FEAT_CLAMP,
+                            _FEAT_CLAMP,
+                        ).reshape(-1)
+                    self._prev_desk_tip[h] = tip_desk.copy()
+
+                    off = BASE_FEATURE_DIM + h * DESK_SPLAY_PER_HAND_DIM
+                    feat[off] = float(np.cos(theta))
+                    feat[off + 1] = float(np.sin(theta))
+                    feat[off + 2 : off + 12] = desk_dev
+                    feat[off + 12 : off + 22] = desk_vel
 
         return feat
 
     def extract(self, landmarks: np.ndarray, present: np.ndarray) -> np.ndarray:
-        """Batch-extract causal features `(T, 495)` from `(T, 2, 21, 3)` and `(T, 2)`."""
+        """Batch-extract causal features `(T, D)` from `(T, 2, 21, 3)` and `(T, 2)`."""
         self.reset()
         t_len = int(landmarks.shape[0])
-        out = np.zeros((t_len, FEATURE_DIM), dtype=np.float32)
+        out = np.zeros((t_len, self.feature_dim), dtype=np.float32)
         for t in range(t_len):
             out[t] = self.step(landmarks[t], present[t])
         return out
@@ -474,11 +569,13 @@ def extract_motion_features(
     aspect_ratio: float = 16.0 / 9.0,
     fps: float = 60.0,
     mirrored: bool = False,
+    include_desk_splay: bool = True,
 ) -> np.ndarray:
-    """Convenience helper to extract causal `(T, 495)` features from an episode."""
+    """Convenience helper to extract causal `(T, D)` features from an episode."""
     extractor = PalmInvariantMotionFeatures(
         aspect_ratio=aspect_ratio,
         fps=fps,
         mirrored=mirrored,
+        include_desk_splay=include_desk_splay,
     )
     return extractor.extract(landmarks, present)

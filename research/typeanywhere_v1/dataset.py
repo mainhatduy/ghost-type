@@ -62,11 +62,59 @@ class EpisodeSpec:
     camera_distance: float
 
 
-def _augment_world_3d(world: np.ndarray, rng: np.random.Generator) -> np.ndarray:
-    """Apply per-hand ±10° 3D wrist rotation and 0.90..1.10 bone scale around wrist."""
+def apply_keystone_warp(
+    landmarks: np.ndarray,
+    rng: np.random.Generator,
+    *,
+    strength: float = 0.12,
+) -> np.ndarray:
+    """Apply mild ±strength 2D projective keystone homography warp to image `(x, y)`."""
+    out = landmarks.astype(np.float32).copy()
+    p_x = float(rng.uniform(-strength, strength))
+    p_y = float(rng.uniform(-strength, strength))
+    x = out[..., 0] - 0.5
+    y = out[..., 1] - 0.5
+    denom = np.clip(1.0 + p_x * x + p_y * y, 0.75, 1.35)
+    out[..., 0] = 0.5 + x / denom
+    out[..., 1] = 0.5 + y / denom
+    return out
+
+
+def _augment_world_3d(
+    world: np.ndarray,
+    rng: np.random.Generator,
+    *,
+    desk_v23: bool = True,
+) -> np.ndarray:
+    """Apply 3D V-splay, hand spacing, flat-table posture, and bone scale augmentation."""
     out = world.astype(np.float32).copy()
-    for h in range(min(2, out.shape[1])):
-        rx, ry, rz = np.deg2rad(rng.uniform(-10.0, 10.0, size=3))
+    n_hands = min(2, out.shape[1])
+    use_v_splay = desk_v23 and (rng.random() < 0.65)
+    flatten_arch = desk_v23 and (rng.random() < 0.40)
+    flat_factor = float(rng.uniform(0.35, 0.65)) if flatten_arch else 0.0
+
+    # Estimate global table plane height from lowest 5th percentile of fingertips
+    table_z = float(np.nanpercentile(out[:, :n_hands, [4, 8, 12, 16, 20], 2], 5))
+    if not math.isfinite(table_z):
+        table_z = 0.0
+
+    for h in range(n_hands):
+        if use_v_splay:
+            rx, ry = np.deg2rad(rng.uniform(-8.0, 8.0, size=2))
+            if h == 0:
+                rz = math.radians(float(rng.uniform(-12.0, 42.0)))
+            else:
+                rz = math.radians(float(rng.uniform(-42.0, 12.0)))
+            pivot = np.nanmedian(out[:, h, [0, 5, 9, 13, 17], :].mean(axis=1), axis=0)
+            pivot = np.where(np.isfinite(pivot), pivot, out[0, h, 0, :])
+            dx = float(rng.uniform(-0.065, 0.065))
+            dy = float(rng.uniform(-0.045, 0.045))
+            shift = np.array([dx, dy, 0.0], dtype=np.float32)
+        else:
+            rx, ry, rz = np.deg2rad(rng.uniform(-10.0, 10.0, size=3))
+            pivot = None
+            shift = np.zeros(3, dtype=np.float32)
+
         cx, sx = math.cos(float(rx)), math.sin(float(rx))
         cy, sy = math.cos(float(ry)), math.sin(float(ry))
         cz, sz = math.cos(float(rz)), math.sin(float(rz))
@@ -75,9 +123,20 @@ def _augment_world_3d(world: np.ndarray, rng: np.random.Generator) -> np.ndarray
         rot_z = np.array([[cz, -sz, 0], [sz, cz, 0], [0, 0, 1]], dtype=np.float32)
         rot = rot_z @ rot_y @ rot_x
         scale = float(rng.uniform(0.90, 1.10))
-        wrist = out[:, h, 0:1, :]  # (T, 1, 3)
-        rel = (out[:, h, :, :] - wrist) * scale
-        out[:, h, :, :] = rel @ rot.T + wrist
+
+        if pivot is not None:
+            rel = (out[:, h, :, :] - pivot[None, None, :]) * scale
+            out[:, h, :, :] = rel @ rot.T + pivot[None, None, :] + shift[None, None, :]
+        else:
+            wrist = out[:, h, 0:1, :]  # (T, 1, 3)
+            rel = (out[:, h, :, :] - wrist) * scale
+            out[:, h, :, :] = rel @ rot.T + wrist
+
+        if flatten_arch:
+            hz = out[:, h, :, 2]
+            above = hz - table_z
+            hz_flat = table_z + above * (1.0 - flat_factor)
+            out[:, h, :, 2] = np.maximum(hz_flat, table_z)
     return out
 
 
@@ -476,23 +535,32 @@ def _project_and_extract_one(
 
     if reproject:
         rng = np.random.default_rng(view_seed)
+        # v2.3: 50% overhead Desk View [74..90°], 50% perspective [30..74°]
+        if rng.random() < 0.50:
+            elev_deg = float(rng.uniform(74.0, 90.0))
+        else:
+            elev_deg = float(rng.uniform(30.0, 74.0))
         cfg = CameraNoiseConfig(
-            elevation_deg=float(rng.uniform(30.0, 84.0)),
-            azimuth_deg=float(rng.uniform(-20.0, 20.0)),
+            elevation_deg=elev_deg,
+            azimuth_deg=float(rng.uniform(-22.0, 22.0)),
             camera_distance=float(rng.uniform(0.35, 0.75)),
-            sigma_xy=float(rng.uniform(0.0010, 0.0032)),
-            sigma_z=float(rng.uniform(0.0035, 0.0095)),
+            sigma_xy=float(rng.uniform(0.0010, 0.0034)),
+            sigma_z=float(rng.uniform(0.0040, 0.0160)),
             frame_dropout_prob=float(rng.uniform(0.0, 0.010)),
             landmark_dropout_prob=float(rng.uniform(0.0, 0.008)),
             handedness_flicker_prob=float(rng.uniform(0.0, 0.004)),
             skip_prob=float(rng.uniform(0.0, 0.005)),
         )
-        # 3D anatomical/postural augmentation before camera projection
-        world_aug = _augment_world_3d(world, rng)
+        # 3D flat-desk V-splay, spacing, and posture augmentation before projection
+        world_aug = _augment_world_3d(world, rng, desk_v23=True)
         base_present = np.ones((world_aug.shape[0], 2), dtype=bool)
         landmarks, hand_present, _, _ = observe(world_aug, base_present, rng, cfg)
-        # Random depth-scale jitter matching front vs warped Desk View cameras
-        z_scale = float(rng.uniform(0.35, 1.35))
+        landmarks = apply_keystone_warp(landmarks, rng, strength=0.12)
+        # v2.3: cover near-zero and inverted MediaPipe dorsal z
+        if rng.random() < 0.25:
+            z_scale = float(rng.uniform(-0.12, 0.12))
+        else:
+            z_scale = float(rng.uniform(-1.0, 1.35))
         landmarks = landmarks.copy()
         landmarks[..., 2] = landmarks[..., 2] * z_scale
         # 50% random 180° in-plane image rotation
@@ -541,11 +609,14 @@ def precompute_projected_views(
     seed: int = 20261221,
     reproject: bool = True,
     max_frames: int = 960,
+    max_episodes: int | None = None,
 ) -> list[dict[str, Any]]:
-    """Pre-extract projected 495-dim feature views into RAM using ProcessPoolExecutor."""
+    """Pre-extract projected feature views into RAM using ProcessPoolExecutor."""
     d_path = Path(data_dir)
     manifest = json.loads((d_path / "manifest.json").read_text(encoding="utf-8"))
     records: list[dict[str, Any]] = manifest["splits"][split]
+    if max_episodes is not None:
+        records = records[:max_episodes]
 
     tasks: list[tuple[str, dict[str, Any], int, bool, int]] = []
     for vi in range(views_per_episode):

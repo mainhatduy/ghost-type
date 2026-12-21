@@ -144,12 +144,12 @@ def test_palm_basis_ey_positive_on_both_hands() -> None:
 
 
 def test_features_noisy_episode_unit_scale_and_parity() -> None:
-    assert FEATURE_DIM == 621
+    assert FEATURE_DIM == 665
     rng = np.random.default_rng(123)
     persona = sample_persona("scale_check", rng, style_bucket="10-finger")
     ep = generate_episode(persona=persona, text="hello world", seed=123, add_noise=True)
     batch = extract_motion_features(ep.landmarks, ep.hand_present)
-    assert batch.shape[1] == 621
+    assert batch.shape[1] == 665
     assert np.isfinite(batch).all()
     std_val = float(batch.std())
     assert 0.1 < std_val < 2.0, f"Unexpected feature std={std_val}"
@@ -414,3 +414,110 @@ def test_local_checkpoint_end_to_end_if_present() -> None:
         assert res.latency_ms >= 0.0
         assert isinstance(res.compose_text, str)
         assert isinstance(res.committed_text, str)
+
+
+def test_desk_splay_features_v23() -> None:
+    from research.typeanywhere_v1.features import (
+        BASE_FEATURE_DIM,
+        DESK_SPLAY_DIM,
+        FEATURE_DIM,
+        PalmInvariantMotionFeatures,
+    )
+
+    assert FEATURE_DIM == BASE_FEATURE_DIM + DESK_SPLAY_DIM
+    lm, pres = _synthetic_hand_sequence(num_frames=32)
+
+    ext_v23 = PalmInvariantMotionFeatures(include_desk_splay=True)
+    f_batch = ext_v23.extract(lm, pres)
+    assert f_batch.shape == (32, FEATURE_DIM)
+    assert np.all(np.isfinite(f_batch))
+
+    # Backward compatibility with v2.2 621-dim checkpoints
+    ext_v22 = PalmInvariantMotionFeatures(include_desk_splay=False)
+    f_v22 = ext_v22.extract(lm, pres)
+    assert f_v22.shape == (32, BASE_FEATURE_DIM)
+    np.testing.assert_allclose(f_batch[:, :BASE_FEATURE_DIM], f_v22, atol=1e-6)
+
+    # Batch vs streaming parity for v2.3 features
+    ext_stream = PalmInvariantMotionFeatures(include_desk_splay=True)
+    f_stream = np.stack([ext_stream.step(lm[t], pres[t]) for t in range(32)], axis=0)
+    np.testing.assert_allclose(f_batch, f_stream, atol=1e-5)
+
+    # 2D translation and 180-degree rotation invariance on desk-splay tail features
+    lm_shift = lm.copy()
+    lm_shift[..., 0] += 0.07
+    lm_shift[..., 1] -= 0.04
+    f_shift = ext_v23.extract(lm_shift, pres)
+    np.testing.assert_allclose(f_batch, f_shift, atol=1e-4)
+
+    lm_rot = lm.copy()
+    lm_rot[..., 0] = 1.0 - lm_rot[..., 0]
+    lm_rot[..., 1] = 1.0 - lm_rot[..., 1]
+    f_rot = ext_v23.extract(lm_rot, pres)
+    np.testing.assert_allclose(f_batch, f_rot, atol=1e-4)
+
+
+def test_v23_world_aug_and_keystone() -> None:
+    from research.typeanywhere_v1.dataset import _augment_world_3d, apply_keystone_warp
+
+    rng = np.random.default_rng(7)
+    world = np.zeros((40, 2, 21, 3), dtype=np.float32)
+    world[:, 0, :, 0] = -0.10
+    world[:, 1, :, 0] = 0.10
+    world[:, :, [4, 8, 12, 16, 20], 2] = rng.uniform(0.0, 0.04, size=(40, 2, 5)).astype(np.float32)
+    aug = _augment_world_3d(world, rng, desk_v23=True)
+    assert aug.shape == world.shape
+    assert np.all(np.isfinite(aug))
+
+    lm, _ = _synthetic_hand_sequence(num_frames=16)
+    warped = apply_keystone_warp(lm, rng, strength=0.12)
+    assert warped.shape == lm.shape
+    assert np.all(np.isfinite(warped))
+
+
+def test_causal_60hz_timestamp_resampler() -> None:
+    from research.typeanywhere_v1.evaluate import _subsample_stream_for_fps
+    from research.typeanywhere_v1.motion_model import CausalMotionConformer
+    from research.typeanywhere_v1.pipeline import GhostTypeNeuralDecoder
+    from research.typeanywhere_v1.word_lattice_decoder import (
+        LatticeConfig,
+        WordLatticeLMDecoder,
+        build_english_lexicon,
+    )
+
+    lm_60, pres_60 = _synthetic_hand_sequence(num_frames=60)
+    lex = build_english_lexicon(15_000)
+    lat = WordLatticeLMDecoder(
+        cfg=LatticeConfig(lexicon_size=15_000, enable_drift=False, enable_ctc_rescore=False),
+        lexicon=lex,
+        load_lm=False,
+    )
+    model = CausalMotionConformer(
+        input_dim=665,
+        d_model=28,
+        n_heads=4,
+        n_layers=1,
+        conv_kernel=5,
+        attn_window=16,
+    )
+    dec = GhostTypeNeuralDecoder(motion_model=model, bert_model=lat, device="cpu")
+
+    # 60 FPS baseline ticks
+    for i in range(60):
+        dec.step(lm_60[i], pres_60[i], timestamp_s=i / 60.0)
+    ticks_60 = dec._frame_idx
+    assert ticks_60 == 60
+
+    # 30 FPS subsampled stream resamples to ~60 ticks
+    lm_30, pres_30, ts_30 = _subsample_stream_for_fps(lm_60, pres_60, src_fps=60.0, dst_fps=30.0)
+    dec.reset_stream()
+    for i in range(lm_30.shape[0]):
+        dec.step(lm_30[i], pres_30[i], timestamp_s=float(ts_30[i]))
+    assert abs(dec._frame_idx - ticks_60) <= 2
+
+    # 24 FPS subsampled stream resamples to ~60 ticks
+    lm_24, pres_24, ts_24 = _subsample_stream_for_fps(lm_60, pres_60, src_fps=60.0, dst_fps=24.0)
+    dec.reset_stream()
+    for i in range(lm_24.shape[0]):
+        dec.step(lm_24[i], pres_24[i], timestamp_s=float(ts_24[i]))
+    assert abs(dec._frame_idx - ticks_60) <= 3
