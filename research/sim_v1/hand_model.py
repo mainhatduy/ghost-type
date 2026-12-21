@@ -74,7 +74,7 @@ _PHALANX_RATIOS = np.array(
 )
 
 # Base abduction angles in palm plane (sign flipped for left vs right)
-_BASE_SPLAY = np.array([0.48, 0.08, 0.0, -0.07, -0.15], dtype=np.float64)
+_BASE_SPLAY = np.array([0.33, 0.08, 0.0, -0.07, -0.15], dtype=np.float64)
 
 # Slight downward palm tilt toward keyboard surface
 BASE_EULER_L = np.array([-0.08, 0.04, -0.05], dtype=np.float64)
@@ -117,7 +117,7 @@ class HandSkeleton:
             dtype=np.float64,
         )
         self.phalanx_lengths = _PHALANX_RATIOS * self.palm_width
-        self.base_splay = sign * _BASE_SPLAY
+        self.base_splay = -sign * _BASE_SPLAY
 
     def canonical_bone_lengths(self) -> np.ndarray:
         """Return exact expected lengths (meters) for all 20 BONE_EDGES."""
@@ -135,6 +135,8 @@ class HandSkeleton:
         digit: int,
         mcp_local: np.ndarray,
         target_local: np.ndarray,
+        blend: float = 0.0,
+        curl: float = 0.35,
     ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         """Solve 3-link finger joint positions in palm-local frame with exact bone lengths."""
         l1, l2, l3 = self.phalanx_lengths[digit]
@@ -182,6 +184,12 @@ class HandSkeleton:
         phi = float(np.arctan2(p3_y, p3_x))
         theta = float(np.arctan2(-z_target, max(r_target, 1e-5)))
         q1 = theta - phi
+        # Interpolate rotations before forward kinematics, never landmark positions.
+        if blend:
+            flex1, flex2 = self._curl_angles(digit, curl)
+            q1 += blend * (flex1 - q1)
+            q2 += blend * (flex2 - q2)
+            q3 = 0.65 * q2
 
         c1, s1 = np.cos(q1), np.sin(q1)
         c12, s12 = np.cos(q1 + q2), np.sin(q1 + q2)
@@ -191,6 +199,13 @@ class HandSkeleton:
         dip = pip + l2 * (c12 * r_dir + np.array([0.0, 0.0, -s12]))
         tip = dip + l3 * (c123 * r_dir + np.array([0.0, 0.0, -s123]))
         return pip, dip, tip
+
+    @staticmethod
+    def _curl_angles(digit: int, curl: float) -> tuple[float, float]:
+        c = float(np.clip(curl, 0.0, 1.0))
+        if digit == 0:
+            return 0.08 + 0.25 * c, 0.15 + 0.45 * c
+        return 0.12 + 0.35 * c, 0.25 + 0.85 * c
 
     def _forward_finger_curl(
         self,
@@ -203,13 +218,7 @@ class HandSkeleton:
         yaw = float(self.base_splay[digit])
         r_dir = np.array([-np.sin(yaw), np.cos(yaw), 0.0], dtype=np.float64)
 
-        c = float(np.clip(curl, 0.0, 1.0))
-        if digit == 0:
-            q1 = 0.08 + 0.25 * c
-            q2 = 0.15 + 0.45 * c
-        else:
-            q1 = 0.12 + 0.35 * c
-            q2 = 0.25 + 0.85 * c
+        q1, q2 = self._curl_angles(digit, curl)
         q3 = 0.65 * q2
 
         c1, s1 = np.cos(q1), np.sin(q1)
@@ -227,6 +236,7 @@ class HandSkeleton:
         wrist_euler: np.ndarray,
         finger_targets: np.ndarray | None = None,
         finger_curls: np.ndarray | None = None,
+        blend: float = 0.0,
     ) -> np.ndarray:
         """Compute 21x3 world landmark coordinates for a single frame.
 
@@ -259,7 +269,7 @@ class HandSkeleton:
             if use_ik:
                 assert finger_targets is not None
                 target_local = rot_inv @ (finger_targets[d] - wrist_pos)
-                pip, dip, tip = self._solve_finger_ik(d, mcp_local, target_local)
+                pip, dip, tip = self._solve_finger_ik(d, mcp_local, target_local, blend, curls[d])
             else:
                 pip, dip, tip = self._forward_finger_curl(d, mcp_local, float(curls[d]))
 

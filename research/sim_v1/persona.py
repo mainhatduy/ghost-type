@@ -101,6 +101,17 @@ def finger_to_hand_digit(finger_id: int) -> tuple[int, int]:
     return (1, finger_id - 5)
 
 
+# Standard QWERTY touch typing. Either thumb can hit space.
+TOUCH_FINGER = {
+    token: finger
+    for finger, keys in enumerate(
+        ("qaz!", "wsx", "edc", "rfvtgb", "", "", "yhnujm", "ik,", "ol.", "p'?-")
+    )
+    for token in keys
+}
+TOUCH_FINGER["backspace"] = 9
+
+
 def sample_active_fingers(style_bucket: str, rng: np.random.Generator) -> tuple[bool, ...]:
     """Sample a 10-bool active finger mask for the given typing style bucket."""
     if style_bucket == "10-finger":
@@ -257,8 +268,18 @@ def plan_keystrokes(
     text: str,
     rng: np.random.Generator,
     fps: int = 60,
+    *,
+    edits: dict[int, dict[str, int]] | None = None,
+    original: list[PlannedKeystroke] | None = None,
 ) -> list[PlannedKeystroke]:
     """Plan finger assignments, wrist translations, timings, and typos for target text."""
+    if edits and original is None:
+        # Replay the unedited schedule to keep event identities and unrelated fingers stable.
+        import copy
+
+        original = plan_keystrokes(persona, keyboard, text, copy.deepcopy(rng), fps)
+        if any(i < 0 or i >= len(original) for i in edits):
+            raise ValueError("Unknown event index")
     intended_tokens = [char_to_token(ch) for ch in text]
 
     # Inject occasional typos followed by immediate Backspace correction
@@ -324,7 +345,7 @@ def plan_keystrokes(
         best_finger = active_ids[0]
         best_cost = float("inf")
 
-        for f in active_ids:
+        for f in () if persona.style_bucket == "10-finger" else active_ids:
             hand = 0 if f <= 4 else 1
             cur_wrist = wrist_L if hand == 0 else wrist_R
             rest_world_xy = cur_wrist[:2] + finger_rel_wrist[f]
@@ -356,24 +377,52 @@ def plan_keystrokes(
             if prev_finger is not None and f == prev_finger and len(active_ids) > 1:
                 cost += 0.018
 
+            # Stable home-key preference even when a wrist moved on the previous stroke.
+            home = _FINGER_HOME_CANONICAL[f]
+            cost += 0.85 * float(np.linalg.norm(home - key_canon[:2]))
             if cost < best_cost:
                 best_cost = cost
                 best_finger = f
 
-        # Apply rollover overlap when consecutive keys use different fingers
-        if idx > 0 and best_finger != prev_finger and persona.rollover_ratio > 0.0:
-            max_overlap = persona.rollover_ratio * hold
-            desired_press = max(t_curr + min_step, prev_release - max_overlap)
-            if t_press > prev_release:
-                # Pull t_press slightly earlier into prev_release when rollover is active
-                t_press = min(t_press, desired_press) if rng.random() < 0.75 else t_press
-            t_press = max(t_press, t_curr + min_step)
+        if persona.style_bucket == "10-finger":
+            if tok == "space":
+                best_finger = min(
+                    (4, 5),
+                    key=lambda f: abs(finger_rel_wrist[f, 0] + (wrist_L if f == 4 else wrist_R)[0]),
+                )
+            else:
+                best_finger = TOUCH_FINGER[tok]
+
+        if original is not None:
+            edit = edits.get(idx, {})
+            best_finger = edit.get("finger_id", original[idx].finger_id)
+            if best_finger not in active_ids:
+                raise ValueError(f"Event {idx}: inactive finger {best_finger}, choose {active_ids}")
+
+        # Independent of overrides. Only compress nearby strokes, not slow typing pauses.
+        overlap_draw = rng.random()
+        if idx and best_finger != prev_finger and overlap_draw < persona.rollover_ratio:
+            earliest = max(t_curr + min_step, prev_release - persona.rollover_ratio * hold)
+            t_press = max(earliest, t_press - min(0.035, 0.25 * (t_press - t_curr)))
 
         # Ensure a finger always releases its previous key before pressing the next key
         if best_finger in last_release_by_finger:
             min_same_finger_gap = max(2.0 / fps, 0.035)
             t_press = max(t_press, last_release_by_finger[best_finger] + min_same_finger_gap)
 
+        if original is not None:
+            # The constraints use zero-based Core frames, not Blender's 1-based cursor.
+            base = original[idx]
+            fp = edit.get("frame_press", round(base.t_press * fps))
+            first = max(
+                0,
+                round(t_curr * fps) + 1 if idx else 0,
+                round(last_release_by_finger.get(best_finger, -1) * fps) + 2,
+            )
+            if fp < first:
+                raise ValueError(f"Event {idx}: first feasible Blender frame is {first + 1}")
+            t_press = fp / fps if "frame_press" in edit else base.t_press
+            hold = base.t_release - base.t_press
         t_release = t_press + hold
 
         # Target world position with realistic landing jitter
@@ -415,6 +464,14 @@ def plan_keystrokes(
                 wrist_R, tap_world, skel_R, digit, BASE_EULER_R, max_ratio=0.90
             )
 
+        # Protect the active target. The resting hand yields when a reach crosses
+        # the midpoint, particularly when only two fingers are used. Both wrists
+        # share the same interpolation weights, preserving this lower bound.
+        gap = persona.palm_width
+        if hand == 0:
+            wrist_R[0] = max(wrist_R[0], wrist_L[0] + gap)
+        else:
+            wrist_L[0] = min(wrist_L[0], wrist_R[0] - gap)
         rel_x, rel_y = keyboard.world_to_rel(tap_world[:2], t=t_press)
         planned.append(
             PlannedKeystroke(

@@ -1,0 +1,4115 @@
+{
+  "mode": "full",
+  "version": "v2",
+  "seed": 20261221,
+  "device": "cuda",
+  "gpu": "NVIDIA L40S",
+  "params": {
+    "causal_motion_conformer_v2": 5929818,
+    "motion_word_t5": 77259136
+  },
+  "calibration": {
+    "optimal_tap_threshold": 0.35,
+    "event_threshold": 0.18,
+    "optimal_key_temp": 1.0,
+    "optimal_lambda_ctc": 0.3,
+    "lambda_ctc_sweep_val": {
+      "0.0": {
+        "cer": 0.7664,
+        "wer": 1.0961
+      },
+      "0.15": {
+        "cer": 0.7553,
+        "wer": 1.0844
+      },
+      "0.3": {
+        "cer": 0.7496,
+        "wer": 1.0803
+      },
+      "0.5": {
+        "cer": 0.7488,
+        "wer": 1.084
+      }
+    }
+  },
+  "stage1": {
+    "epochs": 0,
+    "best_val_loss": 8.2585,
+    "best_val_score": 0.817,
+    "elapsed_s": 154.78,
+    "history": [
+      {
+        "reused_checkpoint": "/vol/runs_v2/full/motion_conformer.pt",
+        "optimal_tap_thr": 0.35
+      }
+    ]
+  },
+  "stage2": {
+    "lm_stats": {
+      "source_sentences": 180001,
+      "filtered_out": 1,
+      "kept": 180000
+    },
+    "phase_2a_steps": 10000,
+    "phase_2b_sequences": 10350,
+    "elapsed_s": 1210.31,
+    "history_2a": [
+      {
+        "step": 1000,
+        "train_loss": 4.0447
+      },
+      {
+        "step": 2000,
+        "train_loss": 3.7795
+      },
+      {
+        "step": 3000,
+        "train_loss": 3.6834
+      },
+      {
+        "step": 4000,
+        "train_loss": 3.6071
+      },
+      {
+        "step": 5000,
+        "train_loss": 3.5472
+      },
+      {
+        "step": 6000,
+        "train_loss": 3.4916
+      },
+      {
+        "step": 7000,
+        "train_loss": 3.3709
+      },
+      {
+        "step": 8000,
+        "train_loss": 3.2069
+      },
+      {
+        "step": 9000,
+        "train_loss": 3.113
+      },
+      {
+        "step": 10000,
+        "train_loss": 3.0729
+      }
+    ],
+    "history_2b": [
+      {
+        "step": 500,
+        "train_loss": 2.9423,
+        "val_cer": 0.766,
+        "val_wer": 1.1826,
+        "val_score": 1.9486
+      },
+      {
+        "step": 1000,
+        "train_loss": 2.4982,
+        "val_cer": 0.7493,
+        "val_wer": 1.0723,
+        "val_score": 1.8216
+      },
+      {
+        "step": 1500,
+        "train_loss": 2.289,
+        "val_cer": 0.7413,
+        "val_wer": 1.0738,
+        "val_score": 1.8151
+      },
+      {
+        "step": 2000,
+        "train_loss": 2.1529,
+        "val_cer": 0.7334,
+        "val_wer": 1.051,
+        "val_score": 1.7844
+      },
+      {
+        "step": 2500,
+        "train_loss": 2.1143,
+        "val_cer": 0.7477,
+        "val_wer": 1.0583,
+        "val_score": 1.806
+      }
+    ]
+  },
+  "eval_val": {
+    "split": "val",
+    "num_episodes": 250,
+    "models": {
+      "baseline_0": {
+        "cer": 0.978,
+        "wer": 1.1711,
+        "tap_precision": 0.5588,
+        "tap_recall": 0.5487,
+        "tap_f1": 0.5537,
+        "finger_acc": 0.2047,
+        "by_style": {
+          "10-finger": {
+            "cer": 0.9932,
+            "wer": 1.1724,
+            "n": 50
+          },
+          "2-finger": {
+            "cer": 0.9788,
+            "wer": 1.2518,
+            "n": 50
+          },
+          "4-finger": {
+            "cer": 1.0146,
+            "wer": 1.177,
+            "n": 50
+          },
+          "6-finger": {
+            "cer": 0.9549,
+            "wer": 1.1292,
+            "n": 50
+          },
+          "8-finger": {
+            "cer": 0.9488,
+            "wer": 1.1252,
+            "n": 50
+          }
+        },
+        "by_elevation": {
+          "desk_view": {
+            "cer": 1.0644,
+            "wer": 1.2427,
+            "n": 125
+          },
+          "front": {
+            "cer": 0.8917,
+            "wer": 1.0996,
+            "n": 125
+          }
+        }
+      },
+      "model_a_ctc_v2": {
+        "cer": 0.6556,
+        "wer": 0.9769,
+        "tap_precision": 0.7617,
+        "tap_recall": 0.785,
+        "tap_f1": 0.7732,
+        "finger_acc": 0.9029,
+        "by_style": {
+          "10-finger": {
+            "cer": 0.6045,
+            "wer": 0.9531,
+            "n": 50
+          },
+          "2-finger": {
+            "cer": 0.6317,
+            "wer": 0.97,
+            "n": 50
+          },
+          "4-finger": {
+            "cer": 0.7301,
+            "wer": 0.9953,
+            "n": 50
+          },
+          "6-finger": {
+            "cer": 0.6824,
+            "wer": 0.9869,
+            "n": 50
+          },
+          "8-finger": {
+            "cer": 0.6295,
+            "wer": 0.979,
+            "n": 50
+          }
+        },
+        "by_elevation": {
+          "desk_view": {
+            "cer": 0.6591,
+            "wer": 0.9677,
+            "n": 125
+          },
+          "front": {
+            "cer": 0.6522,
+            "wer": 0.986,
+            "n": 125
+          }
+        }
+      },
+      "model_b_word_t5_pure": {
+        "cer": 0.8057,
+        "wer": 1.1804,
+        "tap_precision": 0.7617,
+        "tap_recall": 0.785,
+        "tap_f1": 0.7732,
+        "finger_acc": 0.9029,
+        "by_style": {
+          "10-finger": {
+            "cer": 0.7897,
+            "wer": 1.1266,
+            "n": 50
+          },
+          "2-finger": {
+            "cer": 0.8578,
+            "wer": 1.3038,
+            "n": 50
+          },
+          "4-finger": {
+            "cer": 0.8068,
+            "wer": 1.1897,
+            "n": 50
+          },
+          "6-finger": {
+            "cer": 0.7813,
+            "wer": 1.1391,
+            "n": 50
+          },
+          "8-finger": {
+            "cer": 0.7929,
+            "wer": 1.1427,
+            "n": 50
+          }
+        },
+        "by_elevation": {
+          "desk_view": {
+            "cer": 0.8051,
+            "wer": 1.1564,
+            "n": 125
+          },
+          "front": {
+            "cer": 0.8062,
+            "wer": 1.2044,
+            "n": 125
+          }
+        }
+      },
+      "model_c_word_t5_fused": {
+        "cer": 0.7904,
+        "wer": 1.1277,
+        "tap_precision": 0.7617,
+        "tap_recall": 0.785,
+        "tap_f1": 0.7732,
+        "finger_acc": 0.9029,
+        "by_style": {
+          "10-finger": {
+            "cer": 0.7546,
+            "wer": 1.0478,
+            "n": 50
+          },
+          "2-finger": {
+            "cer": 0.8171,
+            "wer": 1.1734,
+            "n": 50
+          },
+          "4-finger": {
+            "cer": 0.8114,
+            "wer": 1.1821,
+            "n": 50
+          },
+          "6-finger": {
+            "cer": 0.7909,
+            "wer": 1.0908,
+            "n": 50
+          },
+          "8-finger": {
+            "cer": 0.7783,
+            "wer": 1.1443,
+            "n": 50
+          }
+        },
+        "by_elevation": {
+          "desk_view": {
+            "cer": 0.7831,
+            "wer": 1.101,
+            "n": 125
+          },
+          "front": {
+            "cer": 0.7977,
+            "wer": 1.1543,
+            "n": 125
+          }
+        }
+      },
+      "model_d_ghosttype_v2": {
+        "cer": 0.7756,
+        "wer": 1.12,
+        "tap_precision": 0.7617,
+        "tap_recall": 0.785,
+        "tap_f1": 0.7732,
+        "finger_acc": 0.9029,
+        "by_style": {
+          "10-finger": {
+            "cer": 0.7359,
+            "wer": 1.0274,
+            "n": 50
+          },
+          "2-finger": {
+            "cer": 0.7964,
+            "wer": 1.1772,
+            "n": 50
+          },
+          "4-finger": {
+            "cer": 0.8021,
+            "wer": 1.18,
+            "n": 50
+          },
+          "6-finger": {
+            "cer": 0.7802,
+            "wer": 1.0822,
+            "n": 50
+          },
+          "8-finger": {
+            "cer": 0.7632,
+            "wer": 1.1331,
+            "n": 50
+          }
+        },
+        "by_elevation": {
+          "desk_view": {
+            "cer": 0.7702,
+            "wer": 1.0863,
+            "n": 125
+          },
+          "front": {
+            "cer": 0.781,
+            "wer": 1.1537,
+            "n": 125
+          }
+        }
+      }
+    }
+  },
+  "eval_test": {
+    "split": "test",
+    "num_episodes": 250,
+    "models": {
+      "baseline_0": {
+        "cer": 1.0286,
+        "wer": 1.0953,
+        "tap_precision": 0.5331,
+        "tap_recall": 0.5763,
+        "tap_f1": 0.5539,
+        "finger_acc": 0.2636,
+        "by_style": {
+          "10-finger": {
+            "cer": 1.0366,
+            "wer": 1.0925,
+            "n": 50
+          },
+          "2-finger": {
+            "cer": 1.0834,
+            "wer": 1.1025,
+            "n": 50
+          },
+          "4-finger": {
+            "cer": 0.9912,
+            "wer": 1.0943,
+            "n": 50
+          },
+          "6-finger": {
+            "cer": 0.991,
+            "wer": 1.0929,
+            "n": 50
+          },
+          "8-finger": {
+            "cer": 1.0409,
+            "wer": 1.0943,
+            "n": 50
+          }
+        },
+        "by_elevation": {
+          "desk_view": {
+            "cer": 1.0801,
+            "wer": 1.1199,
+            "n": 125
+          },
+          "front": {
+            "cer": 0.9772,
+            "wer": 1.0707,
+            "n": 125
+          }
+        }
+      },
+      "model_a_ctc_v2": {
+        "cer": 0.7383,
+        "wer": 1.0047,
+        "tap_precision": 0.7928,
+        "tap_recall": 0.8817,
+        "tap_f1": 0.8349,
+        "finger_acc": 0.9378,
+        "by_style": {
+          "10-finger": {
+            "cer": 0.7157,
+            "wer": 1.0139,
+            "n": 50
+          },
+          "2-finger": {
+            "cer": 0.7465,
+            "wer": 1.0011,
+            "n": 50
+          },
+          "4-finger": {
+            "cer": 0.7418,
+            "wer": 1.0046,
+            "n": 50
+          },
+          "6-finger": {
+            "cer": 0.755,
+            "wer": 1.0032,
+            "n": 50
+          },
+          "8-finger": {
+            "cer": 0.7327,
+            "wer": 1.0008,
+            "n": 50
+          }
+        },
+        "by_elevation": {
+          "desk_view": {
+            "cer": 0.7327,
+            "wer": 1.004,
+            "n": 125
+          },
+          "front": {
+            "cer": 0.744,
+            "wer": 1.0055,
+            "n": 125
+          }
+        }
+      },
+      "model_b_word_t5_pure": {
+        "cer": 0.8447,
+        "wer": 1.309,
+        "tap_precision": 0.7928,
+        "tap_recall": 0.8817,
+        "tap_f1": 0.8349,
+        "finger_acc": 0.9378,
+        "by_style": {
+          "10-finger": {
+            "cer": 0.8363,
+            "wer": 1.2931,
+            "n": 50
+          },
+          "2-finger": {
+            "cer": 0.8392,
+            "wer": 1.3088,
+            "n": 50
+          },
+          "4-finger": {
+            "cer": 0.8579,
+            "wer": 1.3457,
+            "n": 50
+          },
+          "6-finger": {
+            "cer": 0.8557,
+            "wer": 1.3044,
+            "n": 50
+          },
+          "8-finger": {
+            "cer": 0.8347,
+            "wer": 1.2932,
+            "n": 50
+          }
+        },
+        "by_elevation": {
+          "desk_view": {
+            "cer": 0.8315,
+            "wer": 1.2343,
+            "n": 125
+          },
+          "front": {
+            "cer": 0.858,
+            "wer": 1.3838,
+            "n": 125
+          }
+        }
+      },
+      "model_c_word_t5_fused": {
+        "cer": 0.8215,
+        "wer": 1.162,
+        "tap_precision": 0.7928,
+        "tap_recall": 0.8817,
+        "tap_f1": 0.8349,
+        "finger_acc": 0.9378,
+        "by_style": {
+          "10-finger": {
+            "cer": 0.808,
+            "wer": 1.1485,
+            "n": 50
+          },
+          "2-finger": {
+            "cer": 0.8135,
+            "wer": 1.1486,
+            "n": 50
+          },
+          "4-finger": {
+            "cer": 0.849,
+            "wer": 1.1782,
+            "n": 50
+          },
+          "6-finger": {
+            "cer": 0.8094,
+            "wer": 1.1752,
+            "n": 50
+          },
+          "8-finger": {
+            "cer": 0.8276,
+            "wer": 1.1596,
+            "n": 50
+          }
+        },
+        "by_elevation": {
+          "desk_view": {
+            "cer": 0.82,
+            "wer": 1.1688,
+            "n": 125
+          },
+          "front": {
+            "cer": 0.823,
+            "wer": 1.1552,
+            "n": 125
+          }
+        }
+      },
+      "model_d_ghosttype_v2": {
+        "cer": 0.8268,
+        "wer": 1.1886,
+        "tap_precision": 0.7928,
+        "tap_recall": 0.8817,
+        "tap_f1": 0.8349,
+        "finger_acc": 0.9378,
+        "by_style": {
+          "10-finger": {
+            "cer": 0.8016,
+            "wer": 1.1532,
+            "n": 50
+          },
+          "2-finger": {
+            "cer": 0.8247,
+            "wer": 1.2106,
+            "n": 50
+          },
+          "4-finger": {
+            "cer": 0.8524,
+            "wer": 1.1973,
+            "n": 50
+          },
+          "6-finger": {
+            "cer": 0.8186,
+            "wer": 1.2081,
+            "n": 50
+          },
+          "8-finger": {
+            "cer": 0.8368,
+            "wer": 1.1739,
+            "n": 50
+          }
+        },
+        "by_elevation": {
+          "desk_view": {
+            "cer": 0.8227,
+            "wer": 1.1958,
+            "n": 125
+          },
+          "front": {
+            "cer": 0.8309,
+            "wer": 1.1815,
+            "n": 125
+          }
+        }
+      }
+    }
+  },
+  "real_hwt_val": {
+    "donor": "106194",
+    "elevation_deg": 72.0,
+    "num_phrases": 25,
+    "model_a_cer": 0.7988,
+    "model_a_wer": 0.99,
+    "model_d_cer": 0.8905,
+    "model_d_wer": 1.2427,
+    "tap_precision": 0.0833,
+    "tap_recall": 0.0505,
+    "tap_f1": 0.0629,
+    "finger_acc": 0.4286,
+    "examples": [
+      {
+        "gt": "are you feeling better ?",
+        "model_a": "pril thtt  l",
+        "model_d": "million in the state , and"
+      },
+      {
+        "gt": "we need to talk about this month.",
+        "model_a": "ttst",
+        "model_d": "he 's got a lot of fun"
+      },
+      {
+        "gt": "did you get this ?",
+        "model_a": "tss",
+        "model_d": "he 's got a lot of fun doing it"
+      },
+      {
+        "gt": "i hope you are feeling better.",
+        "model_a": "ihtttt  h ttn ht",
+        "model_d": "he 's got a lot of fun here"
+      },
+      {
+        "gt": "did that happen ?",
+        "model_a": "tu  n",
+        "model_d": "john heinberg , jr"
+      }
+    ]
+  },
+  "real_hwt_test": {
+    "donor": "173269",
+    "elevation_deg": 72.0,
+    "num_phrases": 25,
+    "model_a_cer": 0.8307,
+    "model_a_wer": 1.0,
+    "model_d_cer": 0.9717,
+    "model_d_wer": 1.3528,
+    "tap_precision": 0.0858,
+    "tap_recall": 0.0748,
+    "tap_f1": 0.0799,
+    "finger_acc": 0.65,
+    "examples": [
+      {
+        "gt": "we can have wine and catch up.",
+        "model_a": "ip miha  kw suusjklp,",
+        "model_d": "i 'll play , we 'll play , u"
+      },
+      {
+        "gt": "i am on my way.",
+        "model_a": "pemin uu",
+        "model_d": "m , a beam of feet"
+      },
+      {
+        "gt": "that would be great.",
+        "model_a": "susunwpu wui",
+        "model_d": "samuel wilson , jr"
+      },
+      {
+        "gt": "do you need it today?",
+        "model_a": "c' hhkeienlsu",
+        "model_d": "rhys , jennifer elisso"
+      },
+      {
+        "gt": "i am walking in now.",
+        "model_a": "insue inji,",
+        "model_d": "james james in july"
+      }
+    ]
+  },
+  "total_elapsed_s": 1986.63,
+  "est_gpu_cost_usd": 1.0761,
+  "run_dir": "/vol/runs_v2/full",
+  "local_latency_macbook": {
+    "cpu": {
+      "device": "cpu",
+      "is_v2_word_lm": true,
+      "num_frames": 300,
+      "p50_ms": 3.187,
+      "p95_ms": 47.773,
+      "mean_ms": 14.239,
+      "max_ms": 65.986,
+      "non_tap": {
+        "count": 216,
+        "p50_ms": 2.913,
+        "p95_ms": 3.651,
+        "mean_ms": 2.953,
+        "max_ms": 4.96
+      },
+      "tap_decode": {
+        "count": 84,
+        "p50_ms": 42.592,
+        "p95_ms": 48.756,
+        "mean_ms": 43.261,
+        "max_ms": 65.986
+      }
+    },
+    "mps": {
+      "device": "mps:0",
+      "is_v2_word_lm": true,
+      "num_frames": 300,
+      "p50_ms": 7.265,
+      "p95_ms": 62.207,
+      "mean_ms": 27.631,
+      "max_ms": 540.102,
+      "non_tap": {
+        "count": 216,
+        "p50_ms": 4.038,
+        "p95_ms": 9.085,
+        "mean_ms": 5.23,
+        "max_ms": 10.498
+      },
+      "tap_decode": {
+        "count": 84,
+        "p50_ms": 32.099,
+        "p95_ms": 391.161,
+        "mean_ms": 85.234,
+        "max_ms": 540.102
+      }
+    }
+  },
+  "ws_e2e_real_hwt": {
+    "donor": "173269",
+    "gt_phrase": "we can have wine and catch up.",
+    "frames_sent": 1256,
+    "taps_emitted": 50,
+    "compose_text": "due",
+    "candidates": [
+      "due",
+      "or"
+    ],
+    "last_finger": "R_INDEX",
+    "tap_threshold_loaded": 0.35
+  },
+  "modal_apps": {
+    "v2_smoke": "ap-dIUFDosCguh5tUcLzI5UXo",
+    "v2_full_stage1_partial": "ap-7rg0MpZaSUgzkuF4KrDUsk",
+    "v2_full_stage2_and_eval": "ap-3BIwx5WtCAwW7uu7iWGhNU"
+  },
+  "v2_1": {
+    "version": "v2.1",
+    "mode": "full",
+    "elapsed_s": 632.05,
+    "optimal_event_threshold": 0.35,
+    "optimal_lattice_config": {
+      "lexicon_size": 30000,
+      "sigma_key": 0.68,
+      "delta_zero_blend": 0.65,
+      "alpha_f": 0.35,
+      "beta_drift": 1.5,
+      "space_high": 0.55,
+      "space_low": 0.18,
+      "missed_space_cost": 3.2,
+      "skip_base": 2.6,
+      "skip_prob_scale": 2.2,
+      "drop_base": 3.4,
+      "drop_double_discount": 1.6,
+      "drop_fast_discount": 0.7,
+      "unigram_weight": 0.35,
+      "span_top_k": 16,
+      "retrieve_k": 96,
+      "beam_size": 10,
+      "lambda_lm": 0.55,
+      "lambda_ctc": 0.25,
+      "punct_bonus": -0.6,
+      "enable_drift": true,
+      "enable_ctc_rescore": true,
+      "ctc_drift_cutoff": 0.35
+    },
+    "val_tune_sweep": [
+      {
+        "stage": "event_thr",
+        "val": 0.22,
+        "cer": 0.7145,
+        "wer": 1.2734
+      },
+      {
+        "stage": "event_thr",
+        "val": 0.26,
+        "cer": 0.6993,
+        "wer": 1.2174
+      },
+      {
+        "stage": "event_thr",
+        "val": 0.3,
+        "cer": 0.6794,
+        "wer": 1.1711
+      },
+      {
+        "stage": "event_thr",
+        "val": 0.35,
+        "cer": 0.6601,
+        "wer": 1.1257
+      },
+      {
+        "stage": "spatial",
+        "sigma_key": 0.55,
+        "alpha_f": 0.35,
+        "beta_drift": 0.9,
+        "cer": 0.6637,
+        "wer": 1.1283
+      },
+      {
+        "stage": "spatial",
+        "sigma_key": 0.68,
+        "alpha_f": 0.35,
+        "beta_drift": 0.9,
+        "cer": 0.6601,
+        "wer": 1.1257
+      },
+      {
+        "stage": "spatial",
+        "sigma_key": 0.8,
+        "alpha_f": 0.35,
+        "beta_drift": 0.9,
+        "cer": 0.6608,
+        "wer": 1.1308
+      },
+      {
+        "stage": "spatial",
+        "sigma_key": 0.68,
+        "alpha_f": 0.2,
+        "beta_drift": 0.9,
+        "cer": 0.6686,
+        "wer": 1.1259
+      },
+      {
+        "stage": "spatial",
+        "sigma_key": 0.68,
+        "alpha_f": 0.55,
+        "beta_drift": 0.9,
+        "cer": 0.6579,
+        "wer": 1.1326
+      },
+      {
+        "stage": "spatial",
+        "sigma_key": 0.68,
+        "alpha_f": 0.35,
+        "beta_drift": 0.5,
+        "cer": 0.6636,
+        "wer": 1.1257
+      },
+      {
+        "stage": "spatial",
+        "sigma_key": 0.68,
+        "alpha_f": 0.35,
+        "beta_drift": 1.5,
+        "cer": 0.6597,
+        "wer": 1.1257
+      },
+      {
+        "stage": "space",
+        "space_low": 0.18,
+        "space_high": 0.55,
+        "missed_space_cost": 3.2,
+        "cer": 0.6597,
+        "wer": 1.1257
+      },
+      {
+        "stage": "space",
+        "space_low": 0.28,
+        "space_high": 0.55,
+        "missed_space_cost": 4.5,
+        "cer": 0.6612,
+        "wer": 1.1324
+      },
+      {
+        "stage": "space",
+        "space_low": 0.35,
+        "space_high": 0.55,
+        "missed_space_cost": 5.5,
+        "cer": 0.6602,
+        "wer": 1.1342
+      },
+      {
+        "stage": "space",
+        "space_low": 0.35,
+        "space_high": 0.65,
+        "missed_space_cost": 5.5,
+        "cer": 0.6512,
+        "wer": 1.1375
+      },
+      {
+        "stage": "space",
+        "space_low": 0.45,
+        "space_high": 0.65,
+        "missed_space_cost": 6.5,
+        "cer": 0.6544,
+        "wer": 1.1336
+      },
+      {
+        "stage": "lm",
+        "lambda_lm": 0.35,
+        "lambda_ctc": 0.25,
+        "unigram_weight": 0.35,
+        "cer": 0.6656,
+        "wer": 1.1308
+      },
+      {
+        "stage": "lm",
+        "lambda_lm": 0.55,
+        "lambda_ctc": 0.25,
+        "unigram_weight": 0.35,
+        "cer": 0.6597,
+        "wer": 1.1257
+      },
+      {
+        "stage": "lm",
+        "lambda_lm": 0.85,
+        "lambda_ctc": 0.25,
+        "unigram_weight": 0.35,
+        "cer": 0.6623,
+        "wer": 1.1288
+      },
+      {
+        "stage": "lm",
+        "lambda_lm": 1.2,
+        "lambda_ctc": 0.25,
+        "unigram_weight": 0.35,
+        "cer": 0.6659,
+        "wer": 1.1329
+      },
+      {
+        "stage": "lm",
+        "lambda_lm": 0.85,
+        "lambda_ctc": 0.5,
+        "unigram_weight": 0.35,
+        "cer": 0.6613,
+        "wer": 1.1306
+      },
+      {
+        "stage": "lm",
+        "lambda_lm": 0.85,
+        "lambda_ctc": 0.0,
+        "unigram_weight": 0.35,
+        "cer": 0.6623,
+        "wer": 1.1288
+      },
+      {
+        "stage": "lm",
+        "lambda_lm": 0.85,
+        "lambda_ctc": 0.25,
+        "unigram_weight": 0.15,
+        "cer": 0.6677,
+        "wer": 1.146
+      },
+      {
+        "stage": "lm",
+        "lambda_lm": 0.85,
+        "lambda_ctc": 0.25,
+        "unigram_weight": 0.55,
+        "cer": 0.6708,
+        "wer": 1.1306
+      }
+    ],
+    "val": {
+      "split": "val",
+      "num_episodes": 250,
+      "models": {
+        "baseline_0": {
+          "cer": 0.978,
+          "wer": 1.1711,
+          "tap_precision": 0.5588,
+          "tap_recall": 0.5487,
+          "tap_f1": 0.5537,
+          "finger_acc": 0.2047,
+          "by_style": {
+            "10-finger": {
+              "cer": 0.9932,
+              "wer": 1.1724,
+              "n": 50
+            },
+            "2-finger": {
+              "cer": 0.9788,
+              "wer": 1.2518,
+              "n": 50
+            },
+            "4-finger": {
+              "cer": 1.0146,
+              "wer": 1.177,
+              "n": 50
+            },
+            "6-finger": {
+              "cer": 0.9549,
+              "wer": 1.1292,
+              "n": 50
+            },
+            "8-finger": {
+              "cer": 0.9488,
+              "wer": 1.1252,
+              "n": 50
+            }
+          },
+          "by_elevation": {
+            "desk_view": {
+              "cer": 1.0644,
+              "wer": 1.2427,
+              "n": 125
+            },
+            "front": {
+              "cer": 0.8917,
+              "wer": 1.0996,
+              "n": 125
+            }
+          }
+        },
+        "model_a_ctc_v2": {
+          "cer": 0.6556,
+          "wer": 0.9769,
+          "tap_precision": 0.7617,
+          "tap_recall": 0.785,
+          "tap_f1": 0.7732,
+          "finger_acc": 0.9029,
+          "by_style": {
+            "10-finger": {
+              "cer": 0.6045,
+              "wer": 0.9531,
+              "n": 50
+            },
+            "2-finger": {
+              "cer": 0.6317,
+              "wer": 0.97,
+              "n": 50
+            },
+            "4-finger": {
+              "cer": 0.7301,
+              "wer": 0.9953,
+              "n": 50
+            },
+            "6-finger": {
+              "cer": 0.6824,
+              "wer": 0.9869,
+              "n": 50
+            },
+            "8-finger": {
+              "cer": 0.6295,
+              "wer": 0.979,
+              "n": 50
+            }
+          },
+          "by_elevation": {
+            "desk_view": {
+              "cer": 0.6591,
+              "wer": 0.9677,
+              "n": 125
+            },
+            "front": {
+              "cer": 0.6522,
+              "wer": 0.986,
+              "n": 125
+            }
+          }
+        },
+        "model_d_ghosttype_v2": {
+          "cer": 0.9338,
+          "wer": 0.9994,
+          "tap_precision": 0.7617,
+          "tap_recall": 0.785,
+          "tap_f1": 0.7732,
+          "finger_acc": 0.9029,
+          "by_style": {
+            "10-finger": {
+              "cer": 0.9275,
+              "wer": 1.0,
+              "n": 50
+            },
+            "2-finger": {
+              "cer": 0.9434,
+              "wer": 0.9971,
+              "n": 50
+            },
+            "4-finger": {
+              "cer": 0.9351,
+              "wer": 1.0,
+              "n": 50
+            },
+            "6-finger": {
+              "cer": 0.9356,
+              "wer": 1.0,
+              "n": 50
+            },
+            "8-finger": {
+              "cer": 0.9274,
+              "wer": 1.0,
+              "n": 50
+            }
+          },
+          "by_elevation": {
+            "desk_view": {
+              "cer": 0.9339,
+              "wer": 1.0,
+              "n": 125
+            },
+            "front": {
+              "cer": 0.9337,
+              "wer": 0.9989,
+              "n": 125
+            }
+          }
+        },
+        "model_e_lattice_no_drift": {
+          "cer": 0.7603,
+          "wer": 1.0947,
+          "tap_precision": 0.7617,
+          "tap_recall": 0.785,
+          "tap_f1": 0.7732,
+          "finger_acc": 0.9029,
+          "by_style": {
+            "10-finger": {
+              "cer": 0.6743,
+              "wer": 1.1485,
+              "n": 50
+            },
+            "2-finger": {
+              "cer": 0.9001,
+              "wer": 1.0054,
+              "n": 50
+            },
+            "4-finger": {
+              "cer": 0.8029,
+              "wer": 1.0908,
+              "n": 50
+            },
+            "6-finger": {
+              "cer": 0.7413,
+              "wer": 1.1017,
+              "n": 50
+            },
+            "8-finger": {
+              "cer": 0.6832,
+              "wer": 1.1271,
+              "n": 50
+            }
+          },
+          "by_elevation": {
+            "desk_view": {
+              "cer": 0.7637,
+              "wer": 1.084,
+              "n": 125
+            },
+            "front": {
+              "cer": 0.757,
+              "wer": 1.1053,
+              "n": 125
+            }
+          }
+        },
+        "model_f_lattice_drift": {
+          "cer": 0.7551,
+          "wer": 1.0892,
+          "tap_precision": 0.7617,
+          "tap_recall": 0.785,
+          "tap_f1": 0.7732,
+          "finger_acc": 0.9029,
+          "by_style": {
+            "10-finger": {
+              "cer": 0.6591,
+              "wer": 1.141,
+              "n": 50
+            },
+            "2-finger": {
+              "cer": 0.8958,
+              "wer": 1.0057,
+              "n": 50
+            },
+            "4-finger": {
+              "cer": 0.8008,
+              "wer": 1.0821,
+              "n": 50
+            },
+            "6-finger": {
+              "cer": 0.7496,
+              "wer": 1.1054,
+              "n": 50
+            },
+            "8-finger": {
+              "cer": 0.6703,
+              "wer": 1.1119,
+              "n": 50
+            }
+          },
+          "by_elevation": {
+            "desk_view": {
+              "cer": 0.7591,
+              "wer": 1.0774,
+              "n": 125
+            },
+            "front": {
+              "cer": 0.7511,
+              "wer": 1.101,
+              "n": 125
+            }
+          }
+        }
+      }
+    },
+    "test": {
+      "split": "test",
+      "num_episodes": 250,
+      "models": {
+        "baseline_0": {
+          "cer": 1.0286,
+          "wer": 1.0953,
+          "tap_precision": 0.5331,
+          "tap_recall": 0.5763,
+          "tap_f1": 0.5539,
+          "finger_acc": 0.2636,
+          "by_style": {
+            "10-finger": {
+              "cer": 1.0366,
+              "wer": 1.0925,
+              "n": 50
+            },
+            "2-finger": {
+              "cer": 1.0834,
+              "wer": 1.1025,
+              "n": 50
+            },
+            "4-finger": {
+              "cer": 0.9912,
+              "wer": 1.0943,
+              "n": 50
+            },
+            "6-finger": {
+              "cer": 0.991,
+              "wer": 1.0929,
+              "n": 50
+            },
+            "8-finger": {
+              "cer": 1.0409,
+              "wer": 1.0943,
+              "n": 50
+            }
+          },
+          "by_elevation": {
+            "desk_view": {
+              "cer": 1.0801,
+              "wer": 1.1199,
+              "n": 125
+            },
+            "front": {
+              "cer": 0.9772,
+              "wer": 1.0707,
+              "n": 125
+            }
+          }
+        },
+        "model_a_ctc_v2": {
+          "cer": 0.7383,
+          "wer": 1.0047,
+          "tap_precision": 0.7928,
+          "tap_recall": 0.8817,
+          "tap_f1": 0.8349,
+          "finger_acc": 0.9378,
+          "by_style": {
+            "10-finger": {
+              "cer": 0.7157,
+              "wer": 1.0139,
+              "n": 50
+            },
+            "2-finger": {
+              "cer": 0.7465,
+              "wer": 1.0011,
+              "n": 50
+            },
+            "4-finger": {
+              "cer": 0.7418,
+              "wer": 1.0046,
+              "n": 50
+            },
+            "6-finger": {
+              "cer": 0.755,
+              "wer": 1.0032,
+              "n": 50
+            },
+            "8-finger": {
+              "cer": 0.7327,
+              "wer": 1.0008,
+              "n": 50
+            }
+          },
+          "by_elevation": {
+            "desk_view": {
+              "cer": 0.7327,
+              "wer": 1.004,
+              "n": 125
+            },
+            "front": {
+              "cer": 0.744,
+              "wer": 1.0055,
+              "n": 125
+            }
+          }
+        },
+        "model_d_ghosttype_v2": {
+          "cer": 0.947,
+          "wer": 0.9989,
+          "tap_precision": 0.7928,
+          "tap_recall": 0.8817,
+          "tap_f1": 0.8349,
+          "finger_acc": 0.9378,
+          "by_style": {
+            "10-finger": {
+              "cer": 0.9418,
+              "wer": 0.9971,
+              "n": 50
+            },
+            "2-finger": {
+              "cer": 0.9454,
+              "wer": 1.0,
+              "n": 50
+            },
+            "4-finger": {
+              "cer": 0.9543,
+              "wer": 1.0,
+              "n": 50
+            },
+            "6-finger": {
+              "cer": 0.9514,
+              "wer": 1.0,
+              "n": 50
+            },
+            "8-finger": {
+              "cer": 0.942,
+              "wer": 0.9971,
+              "n": 50
+            }
+          },
+          "by_elevation": {
+            "desk_view": {
+              "cer": 0.9483,
+              "wer": 1.0,
+              "n": 125
+            },
+            "front": {
+              "cer": 0.9456,
+              "wer": 0.9977,
+              "n": 125
+            }
+          }
+        },
+        "model_e_lattice_no_drift": {
+          "cer": 0.7818,
+          "wer": 1.1329,
+          "tap_precision": 0.7928,
+          "tap_recall": 0.8817,
+          "tap_f1": 0.8349,
+          "finger_acc": 0.9378,
+          "by_style": {
+            "10-finger": {
+              "cer": 0.7436,
+              "wer": 1.1948,
+              "n": 50
+            },
+            "2-finger": {
+              "cer": 0.7961,
+              "wer": 1.1433,
+              "n": 50
+            },
+            "4-finger": {
+              "cer": 0.7932,
+              "wer": 1.0889,
+              "n": 50
+            },
+            "6-finger": {
+              "cer": 0.7987,
+              "wer": 1.1264,
+              "n": 50
+            },
+            "8-finger": {
+              "cer": 0.7776,
+              "wer": 1.1112,
+              "n": 50
+            }
+          },
+          "by_elevation": {
+            "desk_view": {
+              "cer": 0.7743,
+              "wer": 1.0909,
+              "n": 125
+            },
+            "front": {
+              "cer": 0.7894,
+              "wer": 1.175,
+              "n": 125
+            }
+          }
+        },
+        "model_f_lattice_drift": {
+          "cer": 0.7727,
+          "wer": 1.1175,
+          "tap_precision": 0.7928,
+          "tap_recall": 0.8817,
+          "tap_f1": 0.8349,
+          "finger_acc": 0.9378,
+          "by_style": {
+            "10-finger": {
+              "cer": 0.7308,
+              "wer": 1.1701,
+              "n": 50
+            },
+            "2-finger": {
+              "cer": 0.7835,
+              "wer": 1.1273,
+              "n": 50
+            },
+            "4-finger": {
+              "cer": 0.7806,
+              "wer": 1.0742,
+              "n": 50
+            },
+            "6-finger": {
+              "cer": 0.8023,
+              "wer": 1.1068,
+              "n": 50
+            },
+            "8-finger": {
+              "cer": 0.7666,
+              "wer": 1.1092,
+              "n": 50
+            }
+          },
+          "by_elevation": {
+            "desk_view": {
+              "cer": 0.7661,
+              "wer": 1.08,
+              "n": 125
+            },
+            "front": {
+              "cer": 0.7793,
+              "wer": 1.155,
+              "n": 125
+            }
+          }
+        }
+      }
+    },
+    "real_hwt_val_60hz": {
+      "donor": "106194",
+      "elevation_deg": 72.0,
+      "fps": 60,
+      "num_phrases": 25,
+      "model_a_cer": 0.6844,
+      "model_a_wer": 0.9863,
+      "model_d_cer": 0.9105,
+      "model_d_wer": 1.0,
+      "tap_precision": 0.6085,
+      "tap_recall": 0.5668,
+      "tap_f1": 0.5869,
+      "finger_acc": 0.8439,
+      "examples": [
+        {
+          "gt": "are you feeling better ?",
+          "model_a": "st yt tt titht hte '",
+          "model_d": "ity",
+          "model_e": "st to tt to the here i,",
+          "model_f": "at to rt to the there ppl,",
+          "delta_l": [
+            0.5,
+            0.0
+          ],
+          "delta_r": [
+            0.5,
+            -0.5
+          ],
+          "w_strict": 0.6612
+        },
+        {
+          "gt": "we need to talk about this month.",
+          "model_a": "tht wbtet",
+          "model_d": "gno",
+          "model_e": "that better",
+          "model_f": "that better",
+          "delta_l": [
+            0.0,
+            0.0
+          ],
+          "delta_r": [
+            0.0,
+            0.0
+          ],
+          "w_strict": 0.3757
+        },
+        {
+          "gt": "did you get this ?",
+          "model_a": "ggeye",
+          "model_d": "thro",
+          "model_e": "there",
+          "model_f": "there",
+          "delta_l": [
+            0.0,
+            0.0
+          ],
+          "delta_r": [
+            0.0,
+            0.0
+          ],
+          "w_strict": 0.126
+        },
+        {
+          "gt": "i hope you are feeling better.",
+          "model_a": "ineirt h t toth hte.n",
+          "model_d": "gno",
+          "model_e": "",
+          "model_f": "",
+          "delta_l": [
+            0.0,
+            0.0
+          ],
+          "delta_r": [
+            0.5,
+            0.0
+          ],
+          "w_strict": 0.1019
+        },
+        {
+          "gt": "did that happen ?",
+          "model_a": "gug h hapeng,",
+          "model_d": "ship",
+          "model_e": "to the happening i,",
+          "model_f": "to the happening i,",
+          "delta_l": [
+            0.0,
+            0.0
+          ],
+          "delta_r": [
+            0.0,
+            0.0
+          ],
+          "w_strict": 0.7771
+        },
+        {
+          "gt": "i was planning to attend.",
+          "model_a": "yes ooknnt yrnt'",
+          "model_d": "gno",
+          "model_e": "i a ss i points i ent'",
+          "model_f": "i a ss i points i ent'",
+          "delta_l": [
+            0.0,
+            0.0
+          ],
+          "delta_r": [
+            0.0,
+            -0.5
+          ],
+          "w_strict": 0.4607
+        },
+        {
+          "gt": "what do you hear ?",
+          "model_a": "thst go yht '",
+          "model_d": "long",
+          "model_e": "a hat to that to'",
+          "model_f": "a at to but to",
+          "delta_l": [
+            0.0,
+            0.0
+          ],
+          "delta_r": [
+            -0.5,
+            -0.5
+          ],
+          "w_strict": 0.5092
+        },
+        {
+          "gt": "are you being a baby?",
+          "model_a": "tyg htnt a hau '",
+          "model_d": "ship",
+          "model_e": "tt yt tnt a hu i.",
+          "model_f": "tt it tnt a yay i.",
+          "delta_l": [
+            0.0,
+            0.0
+          ],
+          "delta_r": [
+            0.5,
+            -0.5
+          ],
+          "w_strict": 0.824
+        },
+        {
+          "gt": "please call tomorrow if possible.",
+          "model_a": "itoblo tnt g ptel",
+          "model_d": "gno",
+          "model_e": "the to to soothe to see them",
+          "model_f": "the to to soothe to see them",
+          "delta_l": [
+            0.0,
+            0.0
+          ],
+          "delta_r": [
+            0.0,
+            -0.5
+          ],
+          "w_strict": 0.2197
+        },
+        {
+          "gt": "this is good i think.",
+          "model_a": "the i tt 'thnkp",
+          "model_d": "ship",
+          "model_e": "the we got a thinking",
+          "model_f": "the we for a thinking",
+          "delta_l": [
+            1.0,
+            0.0
+          ],
+          "delta_r": [
+            0.0,
+            0.0
+          ],
+          "w_strict": 0.4018
+        }
+      ],
+      "model_e_cer": 0.7433,
+      "model_e_wer": 1.0543,
+      "model_f_cer": 0.7506,
+      "model_f_wer": 1.0623
+    },
+    "real_hwt_test_60hz": {
+      "donor": "173269",
+      "elevation_deg": 72.0,
+      "fps": 60,
+      "num_phrases": 25,
+      "model_a_cer": 0.7261,
+      "model_a_wer": 0.992,
+      "model_d_cer": 0.912,
+      "model_d_wer": 1.0,
+      "tap_precision": 0.7163,
+      "tap_recall": 0.8449,
+      "tap_f1": 0.7753,
+      "finger_acc": 0.9204,
+      "examples": [
+        {
+          "gt": "we can have wine and catch up.",
+          "model_a": "u dhe  ishe wome se usush,, ipl",
+          "model_d": "ity",
+          "model_e": "i he she some see museum up",
+          "model_f": "i he she some see museum up",
+          "delta_l": [
+            0.0,
+            0.0
+          ],
+          "delta_r": [
+            0.0,
+            0.0
+          ],
+          "w_strict": 0.1035
+        },
+        {
+          "gt": "i am on my way.",
+          "model_a": "hnem ihn funesu,",
+          "model_d": "ity",
+          "model_e": "in all in my new,",
+          "model_f": "in from in my new,",
+          "delta_l": [
+            -0.5,
+            0.0
+          ],
+          "delta_r": [
+            0.0,
+            0.0
+          ],
+          "w_strict": 0.1048
+        },
+        {
+          "gt": "that would be great.",
+          "model_a": "ynheh w'ile henesi'",
+          "model_d": "ship",
+          "model_e": "they would he he yes",
+          "model_f": "they would be he yeah'",
+          "delta_l": [
+            0.0,
+            0.5
+          ],
+          "delta_r": [
+            0.0,
+            -0.5
+          ],
+          "w_strict": 0.2395
+        },
+        {
+          "gt": "do you need it today?",
+          "model_a": "u''e ou  kww sienepshp",
+          "model_d": "ship",
+          "model_e": "is in a we die messy",
+          "model_f": "is in a we die messy",
+          "delta_l": [
+            0.0,
+            0.0
+          ],
+          "delta_r": [
+            0.0,
+            0.0
+          ],
+          "w_strict": 0.1562
+        },
+        {
+          "gt": "i am walking in now.",
+          "model_a": "indn eoune is hism",
+          "model_d": "ship",
+          "model_e": "in she is him",
+          "model_f": "in she is him",
+          "delta_l": [
+            0.0,
+            0.0
+          ],
+          "delta_r": [
+            0.0,
+            0.0
+          ],
+          "w_strict": 0.1035
+        },
+        {
+          "gt": "i can return earlier.",
+          "model_a": "in re en waemuae,",
+          "model_d": "ship",
+          "model_e": "in re be seen was mouse",
+          "model_f": "in be a green war mouse",
+          "delta_l": [
+            -0.5,
+            0.0
+          ],
+          "delta_r": [
+            0.0,
+            0.0
+          ],
+          "w_strict": 0.2226
+        },
+        {
+          "gt": "we need to talk about this month.",
+          "model_a": "sct 't ,to tai ahisu ehim,ineh,",
+          "model_d": "ship",
+          "model_e": "see to let to talk issue eliminate,",
+          "model_f": "see to per to to issue dishonest,",
+          "delta_l": [
+            0.0,
+            0.0
+          ],
+          "delta_r": [
+            0.5,
+            -0.5
+          ],
+          "w_strict": 0.3417
+        },
+        {
+          "gt": "not even close.",
+          "model_a": "hinehen eli.,",
+          "model_d": "thro",
+          "model_e": "hi an eyes also i",
+          "model_f": "hi an eyes soul i",
+          "delta_l": [
+            0.0,
+            0.0
+          ],
+          "delta_r": [
+            0.5,
+            -0.5
+          ],
+          "w_strict": 0.1112
+        },
+        {
+          "gt": "you have a nice holiday too.",
+          "model_a": "y'u ienw fubirr hilssuneo.",
+          "model_d": "thro",
+          "model_e": "your here my before holden do.",
+          "model_f": "up here by brit golden i.",
+          "delta_l": [
+            0.0,
+            -0.5
+          ],
+          "delta_r": [
+            0.5,
+            0.0
+          ],
+          "w_strict": 0.1034
+        },
+        {
+          "gt": "please call tomorrow if possible.",
+          "model_a": "ieeaenes  n eansiepaa e",
+          "model_d": "gno",
+          "model_e": "screen es no de a sienna a",
+          "model_f": "screen es no de a sienna a",
+          "delta_l": [
+            0.0,
+            0.0
+          ],
+          "delta_r": [
+            0.0,
+            0.0
+          ],
+          "w_strict": 0.2243
+        }
+      ],
+      "model_e_cer": 0.7191,
+      "model_e_wer": 1.1483,
+      "model_f_cer": 0.7369,
+      "model_f_wer": 1.1307
+    },
+    "modal_app_smoke": "ap-6GpQajRKZW5rbTYIrZVFsu",
+    "modal_app_full": "ap-6fPhQcBc780uNzmnbIEzfC",
+    "est_gpu_cost_usd": 0.3424,
+    "local_latency_macbook": {
+      "cpu": {
+        "p50_ms": 2.514,
+        "p95_ms": 138.362,
+        "non_tap_p50_ms": 2.385,
+        "non_tap_p95_ms": 3.662,
+        "tap_decode_p50_ms": 138.313,
+        "tap_decode_p95_ms": 192.845
+      },
+      "mps": {
+        "p50_ms": 4.096,
+        "p95_ms": 136.294,
+        "non_tap_p50_ms": 3.895,
+        "non_tap_p95_ms": 7.876,
+        "tap_decode_p50_ms": 136.237,
+        "tap_decode_p95_ms": 251.333
+      }
+    },
+    "ws_e2e_60hz": {
+      "donor": "173269",
+      "gt": "that would be great.",
+      "frames_60hz": 223,
+      "taps": 23,
+      "decoder_mode": "word_lattice",
+      "tap_threshold_loaded": 0.35,
+      "committed_text": "in set",
+      "compose_text": "he i yes",
+      "candidates": [
+        "he i yes",
+        "he he yes",
+        "he up yes"
+      ],
+      "last_finger": "R_INDEX"
+    }
+  },
+  "v2_2": {
+    "version": "v2.2",
+    "mode": "full",
+    "elapsed_s": 448.74,
+    "optimal_event_threshold": 0.4,
+    "optimal_lattice_config": {
+      "lexicon_size": 30000,
+      "sigma_key": 0.6,
+      "alpha_f": 0.55,
+      "beta_drift": 1.2,
+      "space_high": 0.55,
+      "space_low": 0.22,
+      "word_break_penalty": 1.2,
+      "word_count_penalty": 0.8,
+      "missed_space_cost": 5.5,
+      "skip_base": 2.6,
+      "skip_prob_scale": 2.2,
+      "drop_base": 3.4,
+      "drop_double_discount": 1.6,
+      "drop_fast_discount": 0.7,
+      "unigram_weight": 0.3,
+      "span_top_k": 12,
+      "retrieve_k": 80,
+      "dp_nbest": 20,
+      "beam_size": 20,
+      "lambda_lm": 0.45,
+      "lambda_ctc": 0.25,
+      "punct_bonus": -0.6,
+      "oov_min_score_per_tap": -4.2,
+      "oov_penalty": 3.5,
+      "min_drift_taps": 8,
+      "enable_drift": true,
+      "enable_ctc_rescore": true,
+      "ctc_drift_cutoff": 0.35
+    },
+    "val_tune_sweep": [
+      {
+        "stage": "event_thr",
+        "val": 0.28,
+        "cer": 0.5955,
+        "wer": 0.8626
+      },
+      {
+        "stage": "event_thr",
+        "val": 0.32,
+        "cer": 0.5818,
+        "wer": 0.8449
+      },
+      {
+        "stage": "event_thr",
+        "val": 0.35,
+        "cer": 0.5686,
+        "wer": 0.839
+      },
+      {
+        "stage": "event_thr",
+        "val": 0.4,
+        "cer": 0.5558,
+        "wer": 0.8402
+      },
+      {
+        "stage": "breaks",
+        "word_break_penalty": 0.4,
+        "word_count_penalty": 0.2,
+        "missed_space_cost": 4.0,
+        "cer": 0.5564,
+        "wer": 0.8384
+      },
+      {
+        "stage": "breaks",
+        "word_break_penalty": 0.8,
+        "word_count_penalty": 0.5,
+        "missed_space_cost": 4.5,
+        "cer": 0.5558,
+        "wer": 0.8402
+      },
+      {
+        "stage": "breaks",
+        "word_break_penalty": 1.2,
+        "word_count_penalty": 0.8,
+        "missed_space_cost": 5.5,
+        "cer": 0.5565,
+        "wer": 0.835
+      },
+      {
+        "stage": "breaks",
+        "word_break_penalty": 1.6,
+        "word_count_penalty": 1.0,
+        "missed_space_cost": 6.5,
+        "cer": 0.5587,
+        "wer": 0.8387
+      },
+      {
+        "stage": "breaks",
+        "word_break_penalty": 0.8,
+        "word_count_penalty": 0.0,
+        "missed_space_cost": 4.5,
+        "cer": 0.5558,
+        "wer": 0.8402
+      },
+      {
+        "stage": "spatial",
+        "sigma_key": 0.5,
+        "alpha_f": 0.35,
+        "beta_drift": 1.2,
+        "cer": 0.5637,
+        "wer": 0.8415
+      },
+      {
+        "stage": "spatial",
+        "sigma_key": 0.6,
+        "alpha_f": 0.35,
+        "beta_drift": 1.2,
+        "cer": 0.5565,
+        "wer": 0.835
+      },
+      {
+        "stage": "spatial",
+        "sigma_key": 0.7,
+        "alpha_f": 0.35,
+        "beta_drift": 1.2,
+        "cer": 0.5576,
+        "wer": 0.8361
+      },
+      {
+        "stage": "spatial",
+        "sigma_key": 0.6,
+        "alpha_f": 0.2,
+        "beta_drift": 1.2,
+        "cer": 0.5596,
+        "wer": 0.8392
+      },
+      {
+        "stage": "spatial",
+        "sigma_key": 0.6,
+        "alpha_f": 0.55,
+        "beta_drift": 1.2,
+        "cer": 0.5511,
+        "wer": 0.8352
+      },
+      {
+        "stage": "spatial",
+        "sigma_key": 0.6,
+        "alpha_f": 0.35,
+        "beta_drift": 0.6,
+        "cer": 0.5577,
+        "wer": 0.8381
+      },
+      {
+        "stage": "spatial",
+        "sigma_key": 0.6,
+        "alpha_f": 0.35,
+        "beta_drift": 2.0,
+        "cer": 0.5581,
+        "wer": 0.8366
+      },
+      {
+        "stage": "lm",
+        "lambda_lm": 0.25,
+        "lambda_ctc": 0.25,
+        "unigram_weight": 0.3,
+        "cer": 0.5532,
+        "wer": 0.8355
+      },
+      {
+        "stage": "lm",
+        "lambda_lm": 0.45,
+        "lambda_ctc": 0.25,
+        "unigram_weight": 0.3,
+        "cer": 0.5511,
+        "wer": 0.8352
+      },
+      {
+        "stage": "lm",
+        "lambda_lm": 0.7,
+        "lambda_ctc": 0.25,
+        "unigram_weight": 0.3,
+        "cer": 0.5517,
+        "wer": 0.8388
+      },
+      {
+        "stage": "lm",
+        "lambda_lm": 0.95,
+        "lambda_ctc": 0.25,
+        "unigram_weight": 0.3,
+        "cer": 0.551,
+        "wer": 0.8388
+      },
+      {
+        "stage": "lm",
+        "lambda_lm": 0.45,
+        "lambda_ctc": 0.5,
+        "unigram_weight": 0.3,
+        "cer": 0.5511,
+        "wer": 0.8352
+      },
+      {
+        "stage": "lm",
+        "lambda_lm": 0.45,
+        "lambda_ctc": 0.0,
+        "unigram_weight": 0.3,
+        "cer": 0.5511,
+        "wer": 0.8352
+      },
+      {
+        "stage": "lm",
+        "lambda_lm": 0.45,
+        "lambda_ctc": 0.25,
+        "unigram_weight": 0.15,
+        "cer": 0.5608,
+        "wer": 0.8539
+      },
+      {
+        "stage": "lm",
+        "lambda_lm": 0.45,
+        "lambda_ctc": 0.25,
+        "unigram_weight": 0.5,
+        "cer": 0.5648,
+        "wer": 0.8412
+      }
+    ],
+    "val": {
+      "split": "val",
+      "num_episodes": 250,
+      "models": {
+        "baseline_0": {
+          "cer": 0.978,
+          "wer": 1.1711,
+          "tap_precision": 0.5588,
+          "tap_recall": 0.5487,
+          "tap_f1": 0.5537,
+          "finger_acc": 0.2047,
+          "by_style": {
+            "10-finger": {
+              "cer": 0.9932,
+              "wer": 1.1724,
+              "n": 50
+            },
+            "2-finger": {
+              "cer": 0.9788,
+              "wer": 1.2518,
+              "n": 50
+            },
+            "4-finger": {
+              "cer": 1.0146,
+              "wer": 1.177,
+              "n": 50
+            },
+            "6-finger": {
+              "cer": 0.9549,
+              "wer": 1.1292,
+              "n": 50
+            },
+            "8-finger": {
+              "cer": 0.9488,
+              "wer": 1.1252,
+              "n": 50
+            }
+          },
+          "by_elevation": {
+            "desk_view": {
+              "cer": 1.0644,
+              "wer": 1.2427,
+              "n": 125
+            },
+            "front": {
+              "cer": 0.8917,
+              "wer": 1.0996,
+              "n": 125
+            }
+          }
+        },
+        "model_a_ctc_v2": {
+          "cer": 0.6556,
+          "wer": 0.9769,
+          "tap_precision": 0.7617,
+          "tap_recall": 0.785,
+          "tap_f1": 0.7732,
+          "finger_acc": 0.9029,
+          "by_style": {
+            "10-finger": {
+              "cer": 0.6045,
+              "wer": 0.9531,
+              "n": 50
+            },
+            "2-finger": {
+              "cer": 0.6317,
+              "wer": 0.97,
+              "n": 50
+            },
+            "4-finger": {
+              "cer": 0.7301,
+              "wer": 0.9953,
+              "n": 50
+            },
+            "6-finger": {
+              "cer": 0.6824,
+              "wer": 0.9869,
+              "n": 50
+            },
+            "8-finger": {
+              "cer": 0.6295,
+              "wer": 0.979,
+              "n": 50
+            }
+          },
+          "by_elevation": {
+            "desk_view": {
+              "cer": 0.6591,
+              "wer": 0.9677,
+              "n": 125
+            },
+            "front": {
+              "cer": 0.6522,
+              "wer": 0.986,
+              "n": 125
+            }
+          }
+        },
+        "model_d_ghosttype_v2": {
+          "cer": 0.9338,
+          "wer": 0.9994,
+          "tap_precision": 0.7617,
+          "tap_recall": 0.785,
+          "tap_f1": 0.7732,
+          "finger_acc": 0.9029,
+          "by_style": {
+            "10-finger": {
+              "cer": 0.9275,
+              "wer": 1.0,
+              "n": 50
+            },
+            "2-finger": {
+              "cer": 0.9434,
+              "wer": 0.9971,
+              "n": 50
+            },
+            "4-finger": {
+              "cer": 0.9351,
+              "wer": 1.0,
+              "n": 50
+            },
+            "6-finger": {
+              "cer": 0.9356,
+              "wer": 1.0,
+              "n": 50
+            },
+            "8-finger": {
+              "cer": 0.9274,
+              "wer": 1.0,
+              "n": 50
+            }
+          },
+          "by_elevation": {
+            "desk_view": {
+              "cer": 0.9339,
+              "wer": 1.0,
+              "n": 125
+            },
+            "front": {
+              "cer": 0.9337,
+              "wer": 0.9989,
+              "n": 125
+            }
+          }
+        },
+        "model_e_lattice_no_drift": {
+          "cer": 0.7136,
+          "wer": 0.9227,
+          "tap_precision": 0.7617,
+          "tap_recall": 0.785,
+          "tap_f1": 0.7732,
+          "finger_acc": 0.9029,
+          "by_style": {
+            "10-finger": {
+              "cer": 0.5484,
+              "wer": 0.8356,
+              "n": 50
+            },
+            "2-finger": {
+              "cer": 0.9094,
+              "wer": 1.0005,
+              "n": 50
+            },
+            "4-finger": {
+              "cer": 0.7999,
+              "wer": 0.9781,
+              "n": 50
+            },
+            "6-finger": {
+              "cer": 0.6967,
+              "wer": 0.9205,
+              "n": 50
+            },
+            "8-finger": {
+              "cer": 0.6135,
+              "wer": 0.8787,
+              "n": 50
+            }
+          },
+          "by_elevation": {
+            "desk_view": {
+              "cer": 0.7131,
+              "wer": 0.9183,
+              "n": 125
+            },
+            "front": {
+              "cer": 0.714,
+              "wer": 0.927,
+              "n": 125
+            }
+          }
+        },
+        "model_f_lattice_drift": {
+          "cer": 0.7031,
+          "wer": 0.917,
+          "tap_precision": 0.7617,
+          "tap_recall": 0.785,
+          "tap_f1": 0.7732,
+          "finger_acc": 0.9029,
+          "by_style": {
+            "10-finger": {
+              "cer": 0.5315,
+              "wer": 0.8269,
+              "n": 50
+            },
+            "2-finger": {
+              "cer": 0.9098,
+              "wer": 0.9923,
+              "n": 50
+            },
+            "4-finger": {
+              "cer": 0.7907,
+              "wer": 0.9783,
+              "n": 50
+            },
+            "6-finger": {
+              "cer": 0.6876,
+              "wer": 0.9247,
+              "n": 50
+            },
+            "8-finger": {
+              "cer": 0.5961,
+              "wer": 0.8631,
+              "n": 50
+            }
+          },
+          "by_elevation": {
+            "desk_view": {
+              "cer": 0.7048,
+              "wer": 0.9121,
+              "n": 125
+            },
+            "front": {
+              "cer": 0.7015,
+              "wer": 0.922,
+              "n": 125
+            }
+          }
+        }
+      }
+    },
+    "test": {
+      "split": "test",
+      "num_episodes": 250,
+      "models": {
+        "baseline_0": {
+          "cer": 1.0286,
+          "wer": 1.0953,
+          "tap_precision": 0.5331,
+          "tap_recall": 0.5763,
+          "tap_f1": 0.5539,
+          "finger_acc": 0.2636,
+          "by_style": {
+            "10-finger": {
+              "cer": 1.0366,
+              "wer": 1.0925,
+              "n": 50
+            },
+            "2-finger": {
+              "cer": 1.0834,
+              "wer": 1.1025,
+              "n": 50
+            },
+            "4-finger": {
+              "cer": 0.9912,
+              "wer": 1.0943,
+              "n": 50
+            },
+            "6-finger": {
+              "cer": 0.991,
+              "wer": 1.0929,
+              "n": 50
+            },
+            "8-finger": {
+              "cer": 1.0409,
+              "wer": 1.0943,
+              "n": 50
+            }
+          },
+          "by_elevation": {
+            "desk_view": {
+              "cer": 1.0801,
+              "wer": 1.1199,
+              "n": 125
+            },
+            "front": {
+              "cer": 0.9772,
+              "wer": 1.0707,
+              "n": 125
+            }
+          }
+        },
+        "model_a_ctc_v2": {
+          "cer": 0.7383,
+          "wer": 1.0047,
+          "tap_precision": 0.7928,
+          "tap_recall": 0.8817,
+          "tap_f1": 0.8349,
+          "finger_acc": 0.9378,
+          "by_style": {
+            "10-finger": {
+              "cer": 0.7157,
+              "wer": 1.0139,
+              "n": 50
+            },
+            "2-finger": {
+              "cer": 0.7465,
+              "wer": 1.0011,
+              "n": 50
+            },
+            "4-finger": {
+              "cer": 0.7418,
+              "wer": 1.0046,
+              "n": 50
+            },
+            "6-finger": {
+              "cer": 0.755,
+              "wer": 1.0032,
+              "n": 50
+            },
+            "8-finger": {
+              "cer": 0.7327,
+              "wer": 1.0008,
+              "n": 50
+            }
+          },
+          "by_elevation": {
+            "desk_view": {
+              "cer": 0.7327,
+              "wer": 1.004,
+              "n": 125
+            },
+            "front": {
+              "cer": 0.744,
+              "wer": 1.0055,
+              "n": 125
+            }
+          }
+        },
+        "model_d_ghosttype_v2": {
+          "cer": 0.947,
+          "wer": 0.9989,
+          "tap_precision": 0.7928,
+          "tap_recall": 0.8817,
+          "tap_f1": 0.8349,
+          "finger_acc": 0.9378,
+          "by_style": {
+            "10-finger": {
+              "cer": 0.9418,
+              "wer": 0.9971,
+              "n": 50
+            },
+            "2-finger": {
+              "cer": 0.9454,
+              "wer": 1.0,
+              "n": 50
+            },
+            "4-finger": {
+              "cer": 0.9543,
+              "wer": 1.0,
+              "n": 50
+            },
+            "6-finger": {
+              "cer": 0.9514,
+              "wer": 1.0,
+              "n": 50
+            },
+            "8-finger": {
+              "cer": 0.942,
+              "wer": 0.9971,
+              "n": 50
+            }
+          },
+          "by_elevation": {
+            "desk_view": {
+              "cer": 0.9483,
+              "wer": 1.0,
+              "n": 125
+            },
+            "front": {
+              "cer": 0.9456,
+              "wer": 0.9977,
+              "n": 125
+            }
+          }
+        },
+        "model_e_lattice_no_drift": {
+          "cer": 0.7591,
+          "wer": 1.0026,
+          "tap_precision": 0.7928,
+          "tap_recall": 0.8817,
+          "tap_f1": 0.8349,
+          "finger_acc": 0.9378,
+          "by_style": {
+            "10-finger": {
+              "cer": 0.7021,
+              "wer": 1.0126,
+              "n": 50
+            },
+            "2-finger": {
+              "cer": 0.7809,
+              "wer": 1.0062,
+              "n": 50
+            },
+            "4-finger": {
+              "cer": 0.7729,
+              "wer": 0.9876,
+              "n": 50
+            },
+            "6-finger": {
+              "cer": 0.8041,
+              "wer": 1.0207,
+              "n": 50
+            },
+            "8-finger": {
+              "cer": 0.7354,
+              "wer": 0.9861,
+              "n": 50
+            }
+          },
+          "by_elevation": {
+            "desk_view": {
+              "cer": 0.7484,
+              "wer": 0.9941,
+              "n": 125
+            },
+            "front": {
+              "cer": 0.7697,
+              "wer": 1.0111,
+              "n": 125
+            }
+          }
+        },
+        "model_f_lattice_drift": {
+          "cer": 0.7466,
+          "wer": 0.9878,
+          "tap_precision": 0.7928,
+          "tap_recall": 0.8817,
+          "tap_f1": 0.8349,
+          "finger_acc": 0.9378,
+          "by_style": {
+            "10-finger": {
+              "cer": 0.6798,
+              "wer": 0.9971,
+              "n": 50
+            },
+            "2-finger": {
+              "cer": 0.7688,
+              "wer": 0.9883,
+              "n": 50
+            },
+            "4-finger": {
+              "cer": 0.7636,
+              "wer": 0.9848,
+              "n": 50
+            },
+            "6-finger": {
+              "cer": 0.7839,
+              "wer": 0.9886,
+              "n": 50
+            },
+            "8-finger": {
+              "cer": 0.7371,
+              "wer": 0.98,
+              "n": 50
+            }
+          },
+          "by_elevation": {
+            "desk_view": {
+              "cer": 0.7314,
+              "wer": 0.9887,
+              "n": 125
+            },
+            "front": {
+              "cer": 0.7618,
+              "wer": 0.9868,
+              "n": 125
+            }
+          }
+        }
+      }
+    },
+    "real_hwt_val_60hz": {
+      "donor": "106194",
+      "elevation_deg": 72.0,
+      "fps": 60,
+      "num_phrases": 25,
+      "model_a_cer": 0.6844,
+      "model_a_wer": 0.9863,
+      "model_d_cer": 0.9105,
+      "model_d_wer": 1.0,
+      "tap_precision": 0.6085,
+      "tap_recall": 0.5668,
+      "tap_f1": 0.5869,
+      "finger_acc": 0.8439,
+      "examples": [
+        {
+          "gt": "are you feeling better ?",
+          "model_a": "st yt tt titht hte '",
+          "model_d": "ity",
+          "model_e": "at my get tight huge i,",
+          "model_f": "at it to right huge i,",
+          "delta_l": [
+            0.0,
+            0.0
+          ],
+          "delta_r": [
+            -0.5,
+            -0.5
+          ],
+          "w_strict": 0.6218
+        },
+        {
+          "gt": "we need to talk about this month.",
+          "model_a": "tht wbtet",
+          "model_d": "gno",
+          "model_e": "thereafter",
+          "model_f": "thereafter",
+          "delta_l": [
+            0.0,
+            -0.5
+          ],
+          "delta_r": [
+            0.0,
+            0.0
+          ],
+          "w_strict": 0.3896
+        },
+        {
+          "gt": "did you get this ?",
+          "model_a": "ggeye",
+          "model_d": "thro",
+          "model_e": "the",
+          "model_f": "the",
+          "delta_l": [
+            0.0,
+            0.0
+          ],
+          "delta_r": [
+            0.0,
+            0.0
+          ],
+          "w_strict": 0.1176
+        },
+        {
+          "gt": "i hope you are feeling better.",
+          "model_a": "ineirt h t toth hte.n",
+          "model_d": "gno",
+          "model_e": "it by it tooth gettin",
+          "model_f": "if by to roth heron",
+          "delta_l": [
+            0.5,
+            0.5
+          ],
+          "delta_r": [
+            0.0,
+            0.0
+          ],
+          "w_strict": 0.1021
+        },
+        {
+          "gt": "did that happen ?",
+          "model_a": "gug h hapeng,",
+          "model_d": "ship",
+          "model_e": "by the parental,",
+          "model_f": "by the parental,",
+          "delta_l": [
+            0.0,
+            0.0
+          ],
+          "delta_r": [
+            0.0,
+            0.0
+          ],
+          "w_strict": 0.6134
+        },
+        {
+          "gt": "i was planning to attend.",
+          "model_a": "yes ooknnt yrnt'",
+          "model_d": "gno",
+          "model_e": "i a looking tent'",
+          "model_f": "i as opponent tent'",
+          "delta_l": [
+            0.5,
+            0.0
+          ],
+          "delta_r": [
+            0.0,
+            -0.5
+          ],
+          "w_strict": 0.509
+        },
+        {
+          "gt": "what do you hear ?",
+          "model_a": "thst go yht '",
+          "model_d": "long",
+          "model_e": "hat to the to'",
+          "model_f": "hat to hut to'",
+          "delta_l": [
+            0.0,
+            0.0
+          ],
+          "delta_r": [
+            -0.5,
+            0.0
+          ],
+          "w_strict": 0.526
+        },
+        {
+          "gt": "are you being a baby?",
+          "model_a": "tyg htnt a hau '",
+          "model_d": "ship",
+          "model_e": "tug tnt a hsu i.",
+          "model_f": "the tnt a hsu i.",
+          "delta_l": [
+            -0.5,
+            0.0
+          ],
+          "delta_r": [
+            0.0,
+            0.0
+          ],
+          "w_strict": 0.8627
+        },
+        {
+          "gt": "please call tomorrow if possible.",
+          "model_a": "itoblo tnt g ptel",
+          "model_d": "gno",
+          "model_e": "the bookstore to derek",
+          "model_f": "the bookstore to retro",
+          "delta_l": [
+            0.0,
+            0.0
+          ],
+          "delta_r": [
+            0.0,
+            -0.5
+          ],
+          "w_strict": 0.2232
+        },
+        {
+          "gt": "this is good i think.",
+          "model_a": "the i tt 'thnkp",
+          "model_d": "ship",
+          "model_e": "the me to thinkin",
+          "model_f": "the be got thinkin",
+          "delta_l": [
+            0.0,
+            0.0
+          ],
+          "delta_r": [
+            0.0,
+            -0.5
+          ],
+          "w_strict": 0.2914
+        }
+      ],
+      "model_e_cer": 0.6728,
+      "model_e_wer": 0.9326,
+      "model_f_cer": 0.6705,
+      "model_f_wer": 0.9246
+    },
+    "real_hwt_test_60hz": {
+      "donor": "173269",
+      "elevation_deg": 72.0,
+      "fps": 60,
+      "num_phrases": 25,
+      "model_a_cer": 0.7261,
+      "model_a_wer": 0.992,
+      "model_d_cer": 0.912,
+      "model_d_wer": 1.0,
+      "tap_precision": 0.7163,
+      "tap_recall": 0.8449,
+      "tap_f1": 0.7753,
+      "finger_acc": 0.9204,
+      "examples": [
+        {
+          "gt": "we can have wine and catch up.",
+          "model_a": "u dhe  ishe wome se usush,, ipl",
+          "model_d": "ity",
+          "model_e": "i he she some we museum, ill",
+          "model_f": "i he she some we museum, ill",
+          "delta_l": [
+            0.0,
+            -0.5
+          ],
+          "delta_r": [
+            0.0,
+            0.0
+          ],
+          "w_strict": 0.1035
+        },
+        {
+          "gt": "i am on my way.",
+          "model_a": "hnem ihn funesu,",
+          "model_d": "ity",
+          "model_e": "them in mines,",
+          "model_f": "them in minds,",
+          "delta_l": [
+            -0.5,
+            0.5
+          ],
+          "delta_r": [
+            0.0,
+            0.0
+          ],
+          "w_strict": 0.1048
+        },
+        {
+          "gt": "that would be great.",
+          "model_a": "ynheh w'ile henesi'",
+          "model_d": "ship",
+          "model_e": "they would be hes'",
+          "model_f": "they would be yes'",
+          "delta_l": [
+            0.0,
+            0.5
+          ],
+          "delta_r": [
+            0.0,
+            -0.5
+          ],
+          "w_strict": 0.2395
+        },
+        {
+          "gt": "do you need it today?",
+          "model_a": "u''e ou  kww sienepshp",
+          "model_d": "ship",
+          "model_e": "i in a we wireless",
+          "model_f": "i in a we disposal",
+          "delta_l": [
+            -0.5,
+            0.0
+          ],
+          "delta_r": [
+            0.5,
+            0.5
+          ],
+          "w_strict": 0.1155
+        },
+        {
+          "gt": "i am walking in now.",
+          "model_a": "indn eoune is hism",
+          "model_d": "ship",
+          "model_e": "one eye in him",
+          "model_f": "one erie of is",
+          "delta_l": [
+            -0.5,
+            -0.5
+          ],
+          "delta_r": [
+            -0.5,
+            0.0
+          ],
+          "w_strict": 0.1035
+        },
+        {
+          "gt": "i can return earlier.",
+          "model_a": "in re en waemuae,",
+          "model_d": "ship",
+          "model_e": "in be seen arise",
+          "model_f": "in the eden warden",
+          "delta_l": [
+            -0.5,
+            0.0
+          ],
+          "delta_r": [
+            0.0,
+            0.0
+          ],
+          "w_strict": 0.1209
+        },
+        {
+          "gt": "we need to talk about this month.",
+          "model_a": "sct 't ,to tai ahisu ehim,ineh,",
+          "model_d": "ship",
+          "model_e": "a to let to talk shire his miner,",
+          "model_f": "a to per to rail abuse dishonest,",
+          "delta_l": [
+            0.5,
+            0.0
+          ],
+          "delta_r": [
+            0.5,
+            -0.5
+          ],
+          "w_strict": 0.3542
+        },
+        {
+          "gt": "not even close.",
+          "model_a": "hinehen eli.,",
+          "model_d": "thro",
+          "model_e": "him eyes slow,",
+          "model_f": "her eyes claims,",
+          "delta_l": [
+            -0.5,
+            0.0
+          ],
+          "delta_r": [
+            0.0,
+            0.0
+          ],
+          "w_strict": 0.1098
+        },
+        {
+          "gt": "you have a nice holiday too.",
+          "model_a": "y'u ienw fubirr hilssuneo.",
+          "model_d": "thro",
+          "model_e": "your her movie hidden.",
+          "model_f": "your her brunt guidance.",
+          "delta_l": [
+            -0.5,
+            -0.5
+          ],
+          "delta_r": [
+            1.0,
+            0.0
+          ],
+          "w_strict": 0.1036
+        },
+        {
+          "gt": "please call tomorrow if possible.",
+          "model_a": "ieeaenes  n eansiepaa e",
+          "model_d": "gno",
+          "model_e": "lessened in a sienna a",
+          "model_f": "presents in audience or",
+          "delta_l": [
+            -1.0,
+            0.0
+          ],
+          "delta_r": [
+            0.0,
+            0.0
+          ],
+          "w_strict": 0.2408
+        }
+      ],
+      "model_e_cer": 0.6901,
+      "model_e_wer": 0.9296,
+      "model_f_cer": 0.6957,
+      "model_f_wer": 0.9433
+    },
+    "modal_app_smoke": "ap-hLJwLv3e5nhAkl3Alnyk2M",
+    "modal_app_full": "ap-80nis8siRT3GcX8gj1af0Z",
+    "est_gpu_cost_usd": 0.2431,
+    "local_latency_macbook": {
+      "cpu": {
+        "p50_ms": 2.341,
+        "p95_ms": 33.385,
+        "non_tap_p50_ms": 2.304,
+        "non_tap_p95_ms": 3.43,
+        "tap_decode_p50_ms": 50.468,
+        "tap_decode_p95_ms": 77.598
+      },
+      "mps": {
+        "p50_ms": 3.284,
+        "p95_ms": 42.72,
+        "non_tap_p50_ms": 3.216,
+        "non_tap_p95_ms": 7.191,
+        "tap_decode_p50_ms": 62.473,
+        "tap_decode_p95_ms": 215.429
+      }
+    }
+  },
+  "v23": {
+    "mode": "full",
+    "elapsed_s": 2234.05,
+    "stage1_best": {
+      "ctc_cer": 0.6402,
+      "tap_f1": 0.7779,
+      "tap_threshold": 0.65,
+      "finger_acc": 0.8819,
+      "score": 0.2356,
+      "epoch": 18
+    },
+    "metadata": {
+      "version": "v2.3",
+      "decoder_mode": "word_lattice",
+      "input_dim": 665,
+      "include_desk_splay": true,
+      "optimal_tap_threshold": 0.65,
+      "optimal_event_threshold": 0.65,
+      "event_threshold": 0.65,
+      "lattice_lm_name": "distilgpt2",
+      "lattice_load_lm": true,
+      "lattice_config": {
+        "lexicon_size": 30000,
+        "sigma_key": 0.6,
+        "alpha_f": 0.35,
+        "beta_drift": 1.2,
+        "space_high": 0.55,
+        "space_low": 0.22,
+        "word_break_penalty": 0.8,
+        "word_count_penalty": 0.5,
+        "missed_space_cost": 4.5,
+        "skip_base": 2.6,
+        "skip_prob_scale": 2.2,
+        "drop_base": 3.4,
+        "drop_double_discount": 1.6,
+        "drop_fast_discount": 0.7,
+        "unigram_weight": 0.3,
+        "span_top_k": 12,
+        "retrieve_k": 80,
+        "dp_nbest": 20,
+        "beam_size": 20,
+        "lambda_lm": 0.25,
+        "lambda_ctc": 0.25,
+        "punct_bonus": -0.6,
+        "oov_min_score_per_tap": -4.2,
+        "oov_penalty": 3.5,
+        "min_drift_taps": 8,
+        "enable_drift": true,
+        "enable_ctc_rescore": true,
+        "ctc_drift_cutoff": 0.35
+      },
+      "stage1_best": {
+        "ctc_cer": 0.6402,
+        "tap_f1": 0.7779,
+        "tap_threshold": 0.65,
+        "finger_acc": 0.8819,
+        "score": 0.2356,
+        "epoch": 18
+      }
+    },
+    "eval_val": {
+      "num_episodes": 250,
+      "tap_f1": 0.7778,
+      "tap_precision": 0.7408,
+      "tap_recall": 0.8186,
+      "finger_acc": 0.882,
+      "model_a_cer": 0.6403,
+      "model_a_wer": 0.9768,
+      "model_e_cer": 0.7138,
+      "model_e_wer": 0.946,
+      "model_f_cer": 0.7064,
+      "model_f_wer": 0.9344
+    },
+    "eval_test": {
+      "num_episodes": 250,
+      "tap_f1": 0.817,
+      "tap_precision": 0.7688,
+      "tap_recall": 0.8717,
+      "finger_acc": 0.8781,
+      "model_a_cer": 0.6933,
+      "model_a_wer": 0.993,
+      "model_e_cer": 0.7164,
+      "model_e_wer": 1.0247,
+      "model_f_cer": 0.7168,
+      "model_f_wer": 1.0195
+    },
+    "real_hwt_val_60hz": {
+      "donor": "106194",
+      "elevation_deg": 72.0,
+      "fps": 60,
+      "num_phrases": 25,
+      "model_a_cer": 0.7225,
+      "model_a_wer": 0.9943,
+      "model_d_cer": 1.0,
+      "model_d_wer": 1.0,
+      "tap_precision": 0.6039,
+      "tap_recall": 0.5614,
+      "tap_f1": 0.5819,
+      "finger_acc": 0.7974,
+      "examples": [
+        {
+          "gt": "are you feeling better ?",
+          "model_a": "at ygeplnt hye '",
+          "model_d": "",
+          "model_e": "at intelligently i'",
+          "model_f": "at intelligently i'",
+          "delta_l": [
+            0.0,
+            0.0
+          ],
+          "delta_r": [
+            1.0,
+            -0.5
+          ],
+          "w_strict": 0.6346
+        },
+        {
+          "gt": "we need to talk about this month.",
+          "model_a": "tgy bey",
+          "model_d": "",
+          "model_e": "to got to be to",
+          "model_f": "to got to be to",
+          "delta_l": [
+            0.0,
+            0.0
+          ],
+          "delta_r": [
+            0.0,
+            0.0
+          ],
+          "w_strict": 0.2046
+        },
+        {
+          "gt": "did you get this ?",
+          "model_a": "te",
+          "model_d": "",
+          "model_e": "truth were",
+          "model_f": "then were",
+          "delta_l": [
+            1.0,
+            0.0
+          ],
+          "delta_r": [
+            0.0,
+            0.5
+          ],
+          "w_strict": 0.2238
+        },
+        {
+          "gt": "i hope you are feeling better.",
+          "model_a": "thitoyt gleth hye'l",
+          "model_d": "",
+          "model_e": "too my to telling he'll",
+          "model_f": "too by it telling they'll",
+          "delta_l": [
+            0.0,
+            0.0
+          ],
+          "delta_r": [
+            0.0,
+            -0.5
+          ],
+          "w_strict": 0.1123
+        },
+        {
+          "gt": "did that happen ?",
+          "model_a": "tht yyhoenb' ",
+          "model_d": "",
+          "model_e": "the by however.",
+          "model_f": "the by however.",
+          "delta_l": [
+            0.0,
+            0.0
+          ],
+          "delta_r": [
+            0.0,
+            -0.5
+          ],
+          "w_strict": 0.4009
+        },
+        {
+          "gt": "i was planning to attend.",
+          "model_a": "has polnngyrn'l",
+          "model_d": "",
+          "model_e": "headed opponent unto",
+          "model_f": "headed opponent unto",
+          "delta_l": [
+            0.0,
+            0.0
+          ],
+          "delta_r": [
+            0.0,
+            0.0
+          ],
+          "w_strict": 0.2687
+        },
+        {
+          "gt": "what do you hear ?",
+          "model_a": "ayioyht'o",
+          "model_d": "",
+          "model_e": "opportunity",
+          "model_f": "opportunity",
+          "delta_l": [
+            0.0,
+            0.0
+          ],
+          "delta_r": [
+            0.0,
+            0.0
+          ],
+          "w_strict": 0.2909
+        },
+        {
+          "gt": "are you being a baby?",
+          "model_a": "atyghengw hu",
+          "model_d": "",
+          "model_e": "at things you'll",
+          "model_f": "at things you'll",
+          "delta_l": [
+            0.0,
+            0.0
+          ],
+          "delta_r": [
+            0.5,
+            0.0
+          ],
+          "w_strict": 0.7513
+        },
+        {
+          "gt": "please call tomorrow if possible.",
+          "model_a": "thibloynte ug peeblel",
+          "model_d": "",
+          "model_e": "trip blogger it develop",
+          "model_f": "rehabilitated if develop",
+          "delta_l": [
+            0.5,
+            0.5
+          ],
+          "delta_r": [
+            0.5,
+            -0.5
+          ],
+          "w_strict": 0.1083
+        },
+        {
+          "gt": "this is good i think.",
+          "model_a": "heiegt'yhnkll",
+          "model_d": "",
+          "model_e": "",
+          "model_f": "",
+          "delta_l": [
+            0.0,
+            0.0
+          ],
+          "delta_r": [
+            0.0,
+            0.0
+          ],
+          "w_strict": 0.2373
+        }
+      ],
+      "model_e_cer": 0.7258,
+      "model_e_wer": 0.9606,
+      "model_f_cer": 0.7434,
+      "model_f_wer": 0.9526
+    },
+    "real_hwt_test_60hz": {
+      "donor": "173269",
+      "elevation_deg": 72.0,
+      "fps": 60,
+      "num_phrases": 25,
+      "model_a_cer": 0.7155,
+      "model_a_wer": 1.0043,
+      "model_d_cer": 1.0,
+      "model_d_wer": 1.0,
+      "tap_precision": 0.7306,
+      "tap_recall": 0.8262,
+      "tap_f1": 0.7754,
+      "finger_acc": 0.871,
+      "examples": [
+        {
+          "gt": "we can have wine and catch up.",
+          "model_a": "y dh,ishe wpme ae yyaummip.",
+          "model_d": "",
+          "model_e": "i chem is he some and treadmill",
+          "model_f": "i chem use some and treadmill",
+          "delta_l": [
+            -0.5,
+            0.5
+          ],
+          "delta_r": [
+            0.5,
+            -0.5
+          ],
+          "w_strict": 0.2221
+        },
+        {
+          "gt": "i am on my way.",
+          "model_a": "i c igy esy,",
+          "model_d": "",
+          "model_e": "i be i by easy,",
+          "model_f": "i be i by day,",
+          "delta_l": [
+            0.0,
+            0.0
+          ],
+          "delta_r": [
+            -0.5,
+            -0.5
+          ],
+          "w_strict": 0.1325
+        },
+        {
+          "gt": "that would be great.",
+          "model_a": "yeynepule e tea'",
+          "model_d": "",
+          "model_e": "i by would he eras'",
+          "model_f": "i europe he ideas'",
+          "delta_l": [
+            0.0,
+            0.0
+          ],
+          "delta_r": [
+            -1.0,
+            0.0
+          ],
+          "w_strict": 0.4606
+        },
+        {
+          "gt": "do you need it today?",
+          "model_a": "'pimmwe ienpasaa",
+          "model_d": "",
+          "model_e": "was' power is essays",
+          "model_f": "was' pioneer or essays",
+          "delta_l": [
+            -0.5,
+            -0.5
+          ],
+          "delta_r": [
+            0.5,
+            -0.5
+          ],
+          "w_strict": 0.3699
+        },
+        {
+          "gt": "i am walking in now.",
+          "model_a": "ind esundi hia.",
+          "model_d": "",
+          "model_e": "once tennis goal",
+          "model_f": "once editor goal",
+          "delta_l": [
+            0.0,
+            0.0
+          ],
+          "delta_r": [
+            -0.5,
+            0.0
+          ],
+          "w_strict": 0.1126
+        },
+        {
+          "gt": "i can return earlier.",
+          "model_a": "in e eeriswn waelwe.",
+          "model_d": "",
+          "model_e": "in be drawn earlier",
+          "model_f": "in he return earlier",
+          "delta_l": [
+            -0.5,
+            -0.5
+          ],
+          "delta_r": [
+            0.0,
+            0.0
+          ],
+          "w_strict": 0.2099
+        },
+        {
+          "gt": "we need to talk about this month.",
+          "model_a": "t f to tali ahpue ea mine'",
+          "model_d": "",
+          "model_e": "a to talk about wha money'",
+          "model_f": "a to talk about dna money'",
+          "delta_l": [
+            0.0,
+            0.0
+          ],
+          "delta_r": [
+            -0.5,
+            0.5
+          ],
+          "w_strict": 0.4201
+        },
+        {
+          "gt": "not even close.",
+          "model_a": "jinchekdc'i'el",
+          "model_d": "",
+          "model_e": "handheld eclipse",
+          "model_f": "handheld eclipse",
+          "delta_l": [
+            0.0,
+            0.0
+          ],
+          "delta_r": [
+            0.0,
+            0.0
+          ],
+          "w_strict": 0.1128
+        },
+        {
+          "gt": "you have a nice holiday too.",
+          "model_a": "ypu ue w  ii yolsedp.",
+          "model_d": "",
+          "model_e": "you he a i i in tolerance.",
+          "model_f": "you yet a i i in tolerance.",
+          "delta_l": [
+            -0.5,
+            -0.5
+          ],
+          "delta_r": [
+            0.5,
+            -0.5
+          ],
+          "w_strict": 0.1382
+        },
+        {
+          "gt": "please call tomorrow if possible.",
+          "model_a": "ibeadbaminsea ne pas 'e.",
+          "model_d": "",
+          "model_e": "liberal miners a use a tell",
+          "model_f": "liberal miners a use is mel",
+          "delta_l": [
+            0.0,
+            0.0
+          ],
+          "delta_r": [
+            0.5,
+            0.0
+          ],
+          "w_strict": 0.2446
+        }
+      ],
+      "model_e_cer": 0.7155,
+      "model_e_wer": 1.0235,
+      "model_f_cer": 0.715,
+      "model_f_wer": 1.0078
+    },
+    "angled_desk_view_stress_v23": {
+      "config": {
+        "left_yaw_deg": 28.0,
+        "right_yaw_deg": -30.0,
+        "narrow_spacing_m": 0.045,
+        "elevation_deg": 88.0,
+        "z_scale": -0.25,
+        "camera_fps": 28.0,
+        "event_threshold": 0.65,
+        "use_resampler": true,
+        "input_dim": 665
+      },
+      "blind_test_stress": {
+        "num_items": 80,
+        "tap_precision": 0.7777,
+        "tap_recall": 0.8571,
+        "tap_f1": 0.8155,
+        "finger_acc": 0.8612,
+        "cer": 0.7244,
+        "wer": 1.0928
+      },
+      "real_hwt_stress": {
+        "num_items": 25,
+        "tap_precision": 0.679,
+        "tap_recall": 0.7907,
+        "tap_f1": 0.7306,
+        "finger_acc": 0.6785,
+        "cer": 0.7548,
+        "wer": 1.0113
+      }
+    },
+    "angled_desk_view_stress_v22": {
+      "config": {
+        "left_yaw_deg": 28.0,
+        "right_yaw_deg": -30.0,
+        "narrow_spacing_m": 0.045,
+        "elevation_deg": 88.0,
+        "z_scale": -0.25,
+        "camera_fps": 28.0,
+        "event_threshold": 0.4,
+        "use_resampler": false,
+        "input_dim": 621
+      },
+      "blind_test_stress": {
+        "num_items": 80,
+        "tap_precision": 0.6214,
+        "tap_recall": 0.6403,
+        "tap_f1": 0.6307,
+        "finger_acc": 0.2303,
+        "cer": 0.8027,
+        "wer": 0.9955
+      },
+      "real_hwt_stress": {
+        "num_items": 25,
+        "tap_precision": 0.5238,
+        "tap_recall": 0.5757,
+        "tap_f1": 0.5485,
+        "finger_acc": 0.2045,
+        "cer": 0.8401,
+        "wer": 1.0
+      }
+    }
+  },
+  "v23_local_latency": {
+    "cpu": {
+      "device": "cpu",
+      "is_v2_word_lm": false,
+      "num_frames": 300,
+      "p50_ms": 3.123,
+      "p95_ms": 55.697,
+      "mean_ms": 7.999,
+      "max_ms": 111.165,
+      "non_tap": {
+        "count": 275,
+        "p50_ms": 3.046,
+        "p95_ms": 3.854,
+        "mean_ms": 3.045,
+        "max_ms": 4.499
+      },
+      "tap_decode": {
+        "count": 25,
+        "p50_ms": 57.431,
+        "p95_ms": 103.465,
+        "mean_ms": 62.49,
+        "max_ms": 111.165
+      }
+    },
+    "mps": {
+      "device": "mps:0",
+      "is_v2_word_lm": false,
+      "num_frames": 300,
+      "p50_ms": 3.789,
+      "p95_ms": 71.47,
+      "mean_ms": 10.85,
+      "max_ms": 215.184,
+      "non_tap": {
+        "count": 275,
+        "p50_ms": 3.676,
+        "p95_ms": 8.461,
+        "mean_ms": 4.719,
+        "max_ms": 10.714
+      },
+      "tap_decode": {
+        "count": 25,
+        "p50_ms": 74.95,
+        "p95_ms": 113.249,
+        "mean_ms": 78.29,
+        "max_ms": 215.184
+      }
+    }
+  },
+  "v231": {
+    "version": "v2.3.1",
+    "elapsed_s": 974.83,
+    "val_objective": 0.8179,
+    "sweep_log": [
+      {
+        "step": "init",
+        "th": 0.65,
+        "cfg": {
+          "alpha_f": 0.5,
+          "word_break_penalty": 1.1,
+          "word_count_penalty": 0.9,
+          "missed_space_cost": 5.5,
+          "lambda_lm": 0.4,
+          "unigram_weight": 0.35,
+          "lambda_ctc": 0.25,
+          "enable_drift": true,
+          "enable_ctc_rescore": true
+        },
+        "obj": 0.8233,
+        "cer": 0.7005,
+        "wer": 0.9238
+      },
+      {
+        "param": "event_threshold",
+        "val": 0.5,
+        "obj": 0.8732,
+        "cer": 0.7545,
+        "wer": 0.9704
+      },
+      {
+        "param": "event_threshold",
+        "val": 0.55,
+        "obj": 0.8521,
+        "cer": 0.732,
+        "wer": 0.9503
+      },
+      {
+        "param": "event_threshold",
+        "val": 0.6,
+        "obj": 0.8368,
+        "cer": 0.714,
+        "wer": 0.9372
+      },
+      {
+        "param": "alpha_f",
+        "val": 0.35,
+        "obj": 0.8281,
+        "cer": 0.7072,
+        "wer": 0.9269
+      },
+      {
+        "param": "alpha_f",
+        "val": 0.65,
+        "obj": 0.8244,
+        "cer": 0.6983,
+        "wer": 0.9275
+      },
+      {
+        "param": "word_break_penalty",
+        "val": 0.8,
+        "obj": 0.8248,
+        "cer": 0.701,
+        "wer": 0.926
+      },
+      {
+        "param": "word_break_penalty",
+        "val": 1.4,
+        "obj": 0.8226,
+        "cer": 0.7005,
+        "wer": 0.9225
+      },
+      {
+        "param": "word_count_penalty",
+        "val": 0.6,
+        "obj": 0.8242,
+        "cer": 0.7005,
+        "wer": 0.9255
+      },
+      {
+        "param": "word_count_penalty",
+        "val": 1.25,
+        "obj": 0.821,
+        "cer": 0.7003,
+        "wer": 0.9196
+      },
+      {
+        "param": "missed_space_cost",
+        "val": 4.5,
+        "obj": 0.8207,
+        "cer": 0.6997,
+        "wer": 0.9196
+      },
+      {
+        "param": "missed_space_cost",
+        "val": 5.5,
+        "obj": 0.821,
+        "cer": 0.7003,
+        "wer": 0.9196
+      },
+      {
+        "param": "missed_space_cost",
+        "val": 6.5,
+        "obj": 0.8213,
+        "cer": 0.7004,
+        "wer": 0.9202
+      },
+      {
+        "param": "lambda_lm",
+        "val": 0.25,
+        "obj": 0.8201,
+        "cer": 0.6999,
+        "wer": 0.9185
+      },
+      {
+        "param": "lambda_lm",
+        "val": 0.4,
+        "obj": 0.8207,
+        "cer": 0.6997,
+        "wer": 0.9196
+      },
+      {
+        "param": "lambda_lm",
+        "val": 0.55,
+        "obj": 0.8206,
+        "cer": 0.7003,
+        "wer": 0.9191
+      },
+      {
+        "param": "unigram_weight",
+        "val": 0.25,
+        "obj": 0.8287,
+        "cer": 0.7036,
+        "wer": 0.931
+      },
+      {
+        "param": "unigram_weight",
+        "val": 0.45,
+        "obj": 0.8179,
+        "cer": 0.6966,
+        "wer": 0.9172
+      }
+    ],
+    "metadata": {
+      "version": "v2.3.1",
+      "decoder_mode": "word_lattice",
+      "input_dim": 665,
+      "include_desk_splay": true,
+      "optimal_tap_threshold": 0.65,
+      "optimal_event_threshold": 0.65,
+      "event_threshold": 0.65,
+      "lattice_lm_name": "distilgpt2",
+      "lattice_load_lm": true,
+      "lattice_config": {
+        "lexicon_size": 30000,
+        "sigma_key": 0.6,
+        "alpha_f": 0.5,
+        "beta_drift": 1.2,
+        "space_high": 0.55,
+        "space_low": 0.22,
+        "word_break_penalty": 1.4,
+        "word_count_penalty": 1.25,
+        "missed_space_cost": 4.5,
+        "skip_base": 2.6,
+        "skip_prob_scale": 2.2,
+        "drop_base": 3.4,
+        "drop_double_discount": 1.6,
+        "drop_fast_discount": 0.7,
+        "unigram_weight": 0.45,
+        "span_top_k": 12,
+        "retrieve_k": 80,
+        "dp_nbest": 20,
+        "beam_size": 20,
+        "lambda_lm": 0.25,
+        "lambda_ctc": 0.25,
+        "punct_bonus": -0.6,
+        "oov_min_score_per_tap": -4.2,
+        "oov_penalty": 3.5,
+        "min_drift_taps": 8,
+        "enable_drift": true,
+        "enable_ctc_rescore": true,
+        "ctc_drift_cutoff": 0.35
+      },
+      "stage1_best": {
+        "ctc_cer": 0.6402,
+        "tap_f1": 0.7779,
+        "tap_threshold": 0.65,
+        "finger_acc": 0.8819,
+        "score": 0.2356,
+        "epoch": 18
+      }
+    },
+    "eval_val": {
+      "num_episodes": 250,
+      "tap_f1": 0.7778,
+      "tap_precision": 0.7408,
+      "tap_recall": 0.8186,
+      "finger_acc": 0.882,
+      "model_a_cer": 0.6403,
+      "model_a_wer": 0.9768,
+      "model_e_cer": 0.7079,
+      "model_e_wer": 0.9299,
+      "model_f_cer": 0.6966,
+      "model_f_wer": 0.9172
+    },
+    "eval_test": {
+      "num_episodes": 250,
+      "tap_f1": 0.817,
+      "tap_precision": 0.7688,
+      "tap_recall": 0.8717,
+      "finger_acc": 0.8781,
+      "model_a_cer": 0.6933,
+      "model_a_wer": 0.993,
+      "model_e_cer": 0.7162,
+      "model_e_wer": 1.0054,
+      "model_f_cer": 0.7131,
+      "model_f_wer": 0.9945
+    },
+    "real_hwt_val_60hz": {
+      "donor": "106194",
+      "elevation_deg": 72.0,
+      "fps": 60,
+      "num_phrases": 25,
+      "model_a_cer": 0.7225,
+      "model_a_wer": 0.9943,
+      "model_d_cer": 1.0,
+      "model_d_wer": 1.0,
+      "tap_precision": 0.6039,
+      "tap_recall": 0.5614,
+      "tap_f1": 0.5819,
+      "finger_acc": 0.7974,
+      "examples": [
+        {
+          "gt": "are you feeling better ?",
+          "model_a": "at ygeplnt hye '",
+          "model_d": "",
+          "model_e": "at intelligently i'",
+          "model_f": "at intelligently i'",
+          "delta_l": [
+            0.0,
+            0.0
+          ],
+          "delta_r": [
+            1.0,
+            -0.5
+          ],
+          "w_strict": 0.6346
+        },
+        {
+          "gt": "we need to talk about this month.",
+          "model_a": "tgy bey",
+          "model_d": "",
+          "model_e": "thought to be a",
+          "model_f": "thought to be a",
+          "delta_l": [
+            0.0,
+            0.0
+          ],
+          "delta_r": [
+            0.0,
+            0.0
+          ],
+          "w_strict": 0.2046
+        },
+        {
+          "gt": "did you get this ?",
+          "model_a": "te",
+          "model_d": "",
+          "model_e": "truth were",
+          "model_f": "they were",
+          "delta_l": [
+            1.0,
+            0.0
+          ],
+          "delta_r": [
+            0.0,
+            0.5
+          ],
+          "w_strict": 0.2238
+        },
+        {
+          "gt": "i hope you are feeling better.",
+          "model_a": "thitoyt gleth hye'l",
+          "model_d": "",
+          "model_e": "to my to telling he'll",
+          "model_f": "to my to telling they'll",
+          "delta_l": [
+            0.0,
+            0.0
+          ],
+          "delta_r": [
+            0.0,
+            -0.5
+          ],
+          "w_strict": 0.1123
+        },
+        {
+          "gt": "did that happen ?",
+          "model_a": "tht yyhoenb' ",
+          "model_d": "",
+          "model_e": "the by however.",
+          "model_f": "the by however.",
+          "delta_l": [
+            0.0,
+            0.0
+          ],
+          "delta_r": [
+            0.0,
+            -0.5
+          ],
+          "w_strict": 0.4009
+        },
+        {
+          "gt": "i was planning to attend.",
+          "model_a": "has polnngyrn'l",
+          "model_d": "",
+          "model_e": "headed opponent into",
+          "model_f": "headed opponent into",
+          "delta_l": [
+            0.0,
+            0.0
+          ],
+          "delta_r": [
+            0.0,
+            0.0
+          ],
+          "w_strict": 0.2687
+        },
+        {
+          "gt": "what do you hear ?",
+          "model_a": "ayioyht'o",
+          "model_d": "",
+          "model_e": "opportunity",
+          "model_f": "opportunity",
+          "delta_l": [
+            0.0,
+            0.0
+          ],
+          "delta_r": [
+            0.0,
+            0.0
+          ],
+          "w_strict": 0.2909
+        },
+        {
+          "gt": "are you being a baby?",
+          "model_a": "atyghengw hu",
+          "model_d": "",
+          "model_e": "at things you'll",
+          "model_f": "at there you'll",
+          "delta_l": [
+            0.0,
+            0.0
+          ],
+          "delta_r": [
+            0.5,
+            0.0
+          ],
+          "w_strict": 0.7513
+        },
+        {
+          "gt": "please call tomorrow if possible.",
+          "model_a": "thibloynte ug peeblel",
+          "model_d": "",
+          "model_e": "nationalities it develop",
+          "model_f": "methodologies of develop",
+          "delta_l": [
+            0.5,
+            0.5
+          ],
+          "delta_r": [
+            0.5,
+            -0.5
+          ],
+          "w_strict": 0.1083
+        },
+        {
+          "gt": "this is good i think.",
+          "model_a": "heiegt'yhnkll",
+          "model_d": "",
+          "model_e": "",
+          "model_f": "",
+          "delta_l": [
+            0.0,
+            0.0
+          ],
+          "delta_r": [
+            0.0,
+            0.0
+          ],
+          "w_strict": 0.2373
+        }
+      ],
+      "model_e_cer": 0.7277,
+      "model_e_wer": 0.9482,
+      "model_f_cer": 0.7398,
+      "model_f_wer": 0.9606
+    },
+    "real_hwt_test_60hz": {
+      "donor": "173269",
+      "elevation_deg": 72.0,
+      "fps": 60,
+      "num_phrases": 25,
+      "model_a_cer": 0.7155,
+      "model_a_wer": 1.0043,
+      "model_d_cer": 1.0,
+      "model_d_wer": 1.0,
+      "tap_precision": 0.7306,
+      "tap_recall": 0.8262,
+      "tap_f1": 0.7754,
+      "finger_acc": 0.871,
+      "examples": [
+        {
+          "gt": "we can have wine and catch up.",
+          "model_a": "y dh,ishe wpme ae yyaummip.",
+          "model_d": "",
+          "model_e": "i he she some and treadmill",
+          "model_f": "i fuel she some and treadmill",
+          "delta_l": [
+            -0.5,
+            0.5
+          ],
+          "delta_r": [
+            0.0,
+            -0.5
+          ],
+          "w_strict": 0.2221
+        },
+        {
+          "gt": "i am on my way.",
+          "model_a": "i c igy esy,",
+          "model_d": "",
+          "model_e": "i be i by day,",
+          "model_f": "i demo by day,",
+          "delta_l": [
+            0.0,
+            0.0
+          ],
+          "delta_r": [
+            -0.5,
+            -0.5
+          ],
+          "w_strict": 0.1325
+        },
+        {
+          "gt": "that would be great.",
+          "model_a": "yeynepule e tea'",
+          "model_d": "",
+          "model_e": "i by would he yes'",
+          "model_f": "i europe he ideas'",
+          "delta_l": [
+            0.0,
+            0.0
+          ],
+          "delta_r": [
+            -1.0,
+            0.0
+          ],
+          "w_strict": 0.4606
+        },
+        {
+          "gt": "do you need it today?",
+          "model_a": "'pimmwe ienpasaa",
+          "model_d": "",
+          "model_e": "was' power is essays",
+          "model_f": "was' pioneer in essays",
+          "delta_l": [
+            -0.5,
+            -0.5
+          ],
+          "delta_r": [
+            0.5,
+            -0.5
+          ],
+          "w_strict": 0.3699
+        },
+        {
+          "gt": "i am walking in now.",
+          "model_a": "ind esundi hia.",
+          "model_d": "",
+          "model_e": "once wants him",
+          "model_f": "once editor is",
+          "delta_l": [
+            0.0,
+            0.0
+          ],
+          "delta_r": [
+            -0.5,
+            0.0
+          ],
+          "w_strict": 0.1126
+        },
+        {
+          "gt": "i can return earlier.",
+          "model_a": "in e eeriswn waelwe.",
+          "model_d": "",
+          "model_e": "in be drawn earlier",
+          "model_f": "in be return earlier",
+          "delta_l": [
+            -0.5,
+            -0.5
+          ],
+          "delta_r": [
+            0.0,
+            0.0
+          ],
+          "w_strict": 0.2099
+        },
+        {
+          "gt": "we need to talk about this month.",
+          "model_a": "t f to tali ahpue ea mine'",
+          "model_d": "",
+          "model_e": "to talk about a money'",
+          "model_f": "to talk and a money'",
+          "delta_l": [
+            0.0,
+            0.0
+          ],
+          "delta_r": [
+            -0.5,
+            0.5
+          ],
+          "w_strict": 0.4201
+        },
+        {
+          "gt": "not even close.",
+          "model_a": "jinchekdc'i'el",
+          "model_d": "",
+          "model_e": "incomprehensible",
+          "model_f": "incomprehensible",
+          "delta_l": [
+            0.0,
+            0.0
+          ],
+          "delta_r": [
+            0.0,
+            0.0
+          ],
+          "w_strict": 0.1128
+        },
+        {
+          "gt": "you have a nice holiday too.",
+          "model_a": "ypu ue w  ii yolsedp.",
+          "model_d": "",
+          "model_e": "you he a i i in tolerance.",
+          "model_f": "you yet a i i in tolerance.",
+          "delta_l": [
+            -0.5,
+            -0.5
+          ],
+          "delta_r": [
+            0.5,
+            -0.5
+          ],
+          "w_strict": 0.1382
+        },
+        {
+          "gt": "please call tomorrow if possible.",
+          "model_a": "ibeadbaminsea ne pas 'e.",
+          "model_d": "",
+          "model_e": "liberal miners and a tell",
+          "model_f": "liberal tundra abuse is mel",
+          "delta_l": [
+            0.0,
+            0.0
+          ],
+          "delta_r": [
+            0.5,
+            0.0
+          ],
+          "w_strict": 0.2446
+        }
+      ],
+      "model_e_cer": 0.6986,
+      "model_e_wer": 1.0018,
+      "model_f_cer": 0.7328,
+      "model_f_wer": 0.9975
+    },
+    "angled_desk_view_stress_v23": {
+      "config": {
+        "left_yaw_deg": 28.0,
+        "right_yaw_deg": -30.0,
+        "narrow_spacing_m": 0.045,
+        "elevation_deg": 88.0,
+        "z_scale": -0.25,
+        "camera_fps": 28.0,
+        "event_threshold": 0.65,
+        "use_resampler": true,
+        "input_dim": 665
+      },
+      "blind_test_stress": {
+        "num_items": 80,
+        "tap_precision": 0.7777,
+        "tap_recall": 0.8571,
+        "tap_f1": 0.8155,
+        "finger_acc": 0.8612,
+        "cer": 0.7141,
+        "wer": 1.0571
+      },
+      "real_hwt_stress": {
+        "num_items": 25,
+        "tap_precision": 0.679,
+        "tap_recall": 0.7907,
+        "tap_f1": 0.7306,
+        "finger_acc": 0.6785,
+        "cer": 0.7544,
+        "wer": 0.9953
+      }
+    }
+  }
+}

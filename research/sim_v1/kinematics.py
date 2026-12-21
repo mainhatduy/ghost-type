@@ -51,12 +51,15 @@ def simulate_trajectory(
     persona: TypingPersona,
     planned: list[PlannedKeystroke],
     fps: int = 60,
+    *,
+    blend: float = 0.0,
+    shift: float = 0.0,
 ) -> tuple[np.ndarray, np.ndarray, list[KeyEventRecord]]:
     """Generate clean 60 FPS world-space hand landmarks (T, 2, 21, 3) and key events."""
-    if not planned:
-        raise ValueError("planned keystrokes must not be empty")
+    if not 0 <= blend <= 1 or not np.isfinite(shift):
+        raise ValueError("Expected flexion in [0, 1] and finite displacement")
 
-    t_end = planned[-1].t_release + 0.25
+    t_end = max((k.t_release for k in planned), default=1.75) + 0.25
     num_frames = int(np.ceil(t_end * fps)) + 1
     times = np.arange(num_frames, dtype=np.float64) / float(fps)
 
@@ -89,6 +92,11 @@ def simulate_trajectory(
     wrist_L_pts = np.array([k.wrist_pos_L for k in planned], dtype=np.float64)
     wrist_R_pts = np.array([k.wrist_pos_R for k in planned], dtype=np.float64)
 
+    if not planned:
+        ks_times = np.array([0.0])
+        wrist_L_pts = np.array([[-0.065, -0.135, 0.085]])
+        wrist_R_pts = np.array([[0.065, -0.135, 0.085]])
+
     skel_L = HandSkeleton(hand_id=0, palm_width=persona.palm_width)
     skel_R = HandSkeleton(hand_id=1, palm_width=persona.palm_width)
 
@@ -100,6 +108,18 @@ def simulate_trajectory(
     hover_offsets_R = skel_R.resting_tip_offsets(BASE_EULER_R, curl=0.35)
     antic = max(persona.anticipation_sec, 1e-4)
 
+    # Each planned tap has one phase, regardless of how much motion comes from flexion.
+    effort = np.zeros((num_frames, 2, 5))
+    for ev in planned:
+        h, d = finger_to_hand_digit(ev.finger_id)
+        peak = (ev.t_press + ev.t_release) / 2
+        phase = np.clip(1 - abs(times - peak) / (peak - ev.t_press + antic * 0.7), 0, 1)
+        pulse = phase**3 * (10 - 15 * phase + 6 * phase**2)
+        effort[:, h, d] = np.maximum(effort[:, h, d], pulse)
+        for neighbor in (d - 1, d + 1):
+            if 0 < neighbor < 5:
+                effort[:, h, neighbor] = np.maximum(effort[:, h, neighbor], 0.14 * pulse)
+
     for t_idx, t in enumerate(times):
         wL = _interpolate_wrist(float(t), ks_times, wrist_L_pts)
         wR = _interpolate_wrist(float(t), ks_times, wrist_R_pts)
@@ -110,8 +130,7 @@ def simulate_trajectory(
 
         targets_L = np.full((5, 3), np.nan, dtype=np.float64)
         targets_R = np.full((5, 3), np.nan, dtype=np.float64)
-        curls_L = np.full(5, 0.35, dtype=np.float64)
-        curls_R = np.full(5, 0.35, dtype=np.float64)
+        curls_L, curls_R = 0.35 + 0.59 * effort[t_idx]
 
         for f_id, f_events in per_finger.items():
             if not f_events:
@@ -187,7 +206,14 @@ def simulate_trajectory(
                 else:
                     targets_R[digit] = chosen_target
 
-        landmarks[t_idx, 0] = skel_L.solve_pose(wL, BASE_EULER_L, targets_L, curls_L)
-        landmarks[t_idx, 1] = skel_R.solve_pose(wR, BASE_EULER_R, targets_R, curls_R)
+        # Keep directional wrist travel, but allow the fingers to curl in mid-air.
+        landmarks[t_idx, 0] = skel_L.solve_pose(wL, BASE_EULER_L, targets_L, curls_L, blend)
+        landmarks[t_idx, 1] = skel_R.solve_pose(wR, BASE_EULER_R, targets_R, curls_R, blend)
+        # With no physical key bed, let the hands rest farther apart.
+        landmarks[t_idx, 0, :, 0] -= blend * 0.024
+        landmarks[t_idx, 1, :, 0] += blend * 0.024
+        travel = minimum_jerk((t / t_end - 0.28) / 0.44)
+        landmarks[t_idx, :, :, 0] += shift * travel
+        landmarks[t_idx, :, :, 2] += blend * (0.044 + 0.006 * np.sin(t * 2.5))
 
     return landmarks, hand_present, events

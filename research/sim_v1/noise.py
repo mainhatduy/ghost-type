@@ -20,10 +20,34 @@ class CameraNoiseConfig:
     landmark_dropout_prob: float = 0.004
     handedness_flicker_prob: float = 0.002
 
+    width: int = 1280
+    height: int = 720
+    fov_deg: float = 65
+    mirror: bool = False
+    skip_prob: float = 0.0
+
+    def __post_init__(self):
+        if (
+            self.width <= 0
+            or self.height <= 0
+            or not 0 < self.fov_deg < 180
+            or self.camera_distance <= 0
+        ):
+            raise ValueError("Invalid camera dimensions, distance or field of view")
+        for p in (
+            self.frame_dropout_prob,
+            self.landmark_dropout_prob,
+            self.handedness_flicker_prob,
+            self.skip_prob,
+        ):
+            if not 0 <= p <= 1:
+                raise ValueError("Probabilities must be in [0, 1]")
+
     @staticmethod
     def sample(rng: np.random.Generator) -> CameraNoiseConfig:
         """Sample realistic camera viewpoint and MediaPipe noise parameters."""
         return CameraNoiseConfig(
+            skip_prob=float(rng.uniform(0, 0.005)),
             elevation_deg=float(rng.uniform(30.0, 58.0)),
             azimuth_deg=float(rng.uniform(-14.0, 14.0)),
             camera_distance=float(rng.uniform(0.45, 0.70)),
@@ -39,16 +63,64 @@ def _camera_rotation(elevation_deg: float, azimuth_deg: float) -> np.ndarray:
     """World-to-camera 3x3 rotation matrix for an elevated front-angled webcam."""
     el = np.deg2rad(elevation_deg)
     az = np.deg2rad(azimuth_deg)
-    # Camera sits in +y (front of keyboard), +z (elevated), looking toward origin
-    # First rotate around world z by azimuth, then pitch down by (90 - elevation) around x
+    # Camera on the +y side facing the user, image y down, optical axis +z.
     ca, sa = np.cos(az), np.sin(az)
-    rz = np.array([[ca, -sa, 0.0], [sa, ca, 0.0], [0.0, 0.0, 1.0]], dtype=np.float64)
+    rz = np.array([[ca, -sa, 0.0], [sa, ca, 0.0], [0, 0, 1]])
+    return np.array([[-1, 0, 0], [0, np.sin(el), -np.cos(el)], [0, -np.cos(el), -np.sin(el)]]) @ rz
 
-    tilt = np.pi / 2.0 - el
-    ct, st = np.cos(tilt), np.sin(tilt)
-    # Flip y/z so camera +z points away from camera (depth), +x right, +y down
-    rx = np.array([[1.0, 0.0, 0.0], [0.0, -ct, -st], [0.0, st, -ct]], dtype=np.float64)
-    return rx @ rz
+
+def project_points(world: np.ndarray, cfg: CameraNoiseConfig) -> np.ndarray:
+    """Normalized image xy, relative z in image-width units, wrist origin."""
+    pts = world @ _camera_rotation(cfg.elevation_deg, cfg.azimuth_deg).T
+    depth = pts[..., 2] + cfg.camera_distance
+    if np.any(depth <= 0):
+        raise ValueError("Landmark behind camera")
+    focal = 0.5 / np.tan(np.deg2rad(cfg.fov_deg) / 2)
+    image = pts.copy()
+    image[..., 0] = 0.5 + (-1 if cfg.mirror else 1) * focal * pts[..., 0] / depth
+    image[..., 1] = 0.5 + focal * (cfg.width / cfg.height) * pts[..., 1] / depth
+    wrist = depth[..., :1]
+    image[..., 2] = focal * (depth - wrist) / wrist
+    return image
+
+
+def projected_occlusions(landmarks, image, cfg):
+    """Small point proxies for overlap, not visibility of a full hand mesh."""
+    depth = landmarks @ _camera_rotation(cfg.elevation_deg, cfg.azimuth_deg)[2]
+    xy = image[..., :2] * [cfg.width, cfg.height]
+    result = np.empty_like(depth, dtype=bool)
+    for start in range(0, len(depth), 128):
+        part = slice(start, start + 128)
+        d = depth[part].reshape(-1, 42)
+        points = xy[part].reshape(-1, 42, 2)
+        dx = points[:, :, None, 0] - points[:, None, :, 0]
+        dy = points[:, :, None, 1] - points[:, None, :, 1]
+        behind = d[:, :, None] > d[:, None, :] + 0.01
+        covered = dx**2 + dy**2 < (0.004 * cfg.width) ** 2
+        result[part] = (behind & covered).any(-1).reshape(-1, 2, 21)
+    return result
+
+
+def observe(landmarks, hand_present, rng, cfg):
+    pts = project_points(landmarks, cfg)
+    present = hand_present.copy()
+    n = len(pts)
+    visible = ((pts[..., :2] >= 0) & (pts[..., :2] <= 1)).all(-1)
+    hidden = projected_occlusions(landmarks, pts, cfg) | ~visible
+    present &= visible.sum(-1) >= 10
+    pts += rng.normal(size=pts.shape) * [cfg.sigma_xy, cfg.sigma_xy, cfg.sigma_z]
+    pts[..., 0:2] = np.clip(pts[..., 0:2], 0, 1)
+    pts[..., 2] -= pts[..., :1, 2].copy()
+    swapped = rng.random(n) < cfg.handedness_flicker_prob
+    pts[swapped] = pts[swapped][:, ::-1]
+    present[swapped] = present[swapped][:, ::-1]
+    captured = rng.random(n) >= cfg.skip_prob
+    present &= captured[:, None] & (rng.random((n, 2)) >= cfg.frame_dropout_prob)
+    occluded = rng.random((n, 2, 21)) < cfg.landmark_dropout_prob
+    hidden[swapped] = hidden[swapped][:, ::-1]
+    pts[occluded | hidden] = np.nan
+    pts[~present] = 0
+    return pts.astype(np.float32), present, captured, swapped
 
 
 def apply_camera_and_noise(
@@ -57,50 +129,4 @@ def apply_camera_and_noise(
     rng: np.random.Generator,
     config: CameraNoiseConfig | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Project world landmarks to camera coordinates and apply MediaPipe-like noise.
-
-    Args:
-        landmarks: (T, 2, 21, 3) world-space coordinates in meters.
-        hand_present: (T, 2) boolean presence mask.
-        rng: numpy Generator for deterministic noise.
-        config: optional CameraNoiseConfig (sampled if None).
-
-    Returns:
-        (noisy_landmarks float32 (T, 2, 21, 3), noisy_hand_present bool (T, 2))
-    """
-    cfg = config or CameraNoiseConfig.sample(rng)
-    pts = np.asarray(landmarks, dtype=np.float64).copy()
-    present = np.asarray(hand_present, dtype=bool).copy()
-    t_len = pts.shape[0]
-
-    # 1. Camera projection (world -> camera frame)
-    rot_cam = _camera_rotation(cfg.elevation_deg, cfg.azimuth_deg)
-    cam_offset = np.array([0.0, 0.0, cfg.camera_distance], dtype=np.float64)
-    pts = (pts @ rot_cam.T) + cam_offset
-
-    # 2. Anisotropic Gaussian jitter (larger depth noise on z than x, y)
-    noise = np.empty_like(pts)
-    noise[..., 0] = rng.normal(0.0, cfg.sigma_xy, size=pts.shape[:-1])
-    noise[..., 1] = rng.normal(0.0, cfg.sigma_xy, size=pts.shape[:-1])
-    noise[..., 2] = rng.normal(0.0, cfg.sigma_z, size=pts.shape[:-1])
-    pts = pts + noise
-
-    # 3. Optional handedness flicker (rare 1-frame left/right swap)
-    if cfg.handedness_flicker_prob > 0.0:
-        flicker = rng.random(t_len) < cfg.handedness_flicker_prob
-        if np.any(flicker):
-            pts[flicker] = pts[flicker][:, [1, 0], :, :]
-            present[flicker] = present[flicker][:, [1, 0]]
-
-    # 4. Rare per-hand frame dropouts
-    if cfg.frame_dropout_prob > 0.0:
-        drop_hand = rng.random((t_len, 2)) < cfg.frame_dropout_prob
-        present = present & (~drop_hand)
-    pts[~present] = 0.0
-
-    # 5. Rare individual landmark dropouts (set to NaN, handled by feature extractor)
-    if cfg.landmark_dropout_prob > 0.0:
-        drop_lm = (rng.random((t_len, 2, 21)) < cfg.landmark_dropout_prob) & present[..., None]
-        pts[drop_lm] = np.nan
-
-    return pts.astype(np.float32), present
+    return observe(landmarks, hand_present, rng, config or CameraNoiseConfig.sample(rng))[:2]

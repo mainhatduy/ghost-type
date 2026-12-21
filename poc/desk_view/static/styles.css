@@ -82,7 +82,7 @@ select,
 }
 
 select {
-  max-width: 240px;
+  max-width: 280px;
 }
 
 .btn:hover,
@@ -121,7 +121,7 @@ select:hover {
 }
 
 .slider-control input[type="range"] {
-  width: 92px;
+  width: 96px;
   accent-color: var(--accent);
 }
 
@@ -185,54 +185,104 @@ select:hover {
   background: #090b0f;
 }
 
-.countdown-overlay {
-  position: absolute;
-  inset: 0;
+.typeanywhere-panel {
   display: flex;
-  align-items: center;
-  justify-content: center;
-  background: rgba(9, 11, 15, 0.35);
-  color: #fff;
-  font-size: 32px;
-  font-weight: 700;
-  text-shadow: 0 2px 14px rgba(0, 0, 0, 0.7);
-  pointer-events: none;
+  flex-direction: column;
+  gap: 8px;
 }
 
-.text-panel {
+.compose-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: var(--radius);
+  border: 1px solid var(--border);
+  background: var(--surface);
+}
+
+.compose-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.compose-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.compose-text {
+  flex: 1;
+  min-height: 28px;
+  padding: 4px 10px;
+  border-radius: 6px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  color: #dce9ff;
+  font-size: 18px;
+  line-height: 1.3;
+  white-space: pre-wrap;
+}
+
+.candidate-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-height: 26px;
+}
+
+.candidate-chip {
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.candidate-chip:hover {
+  border-color: var(--accent);
+  color: #ffffff;
+}
+
+.committed-row {
   display: flex;
   align-items: stretch;
   gap: 10px;
-  min-height: 120px;
-  max-height: 170px;
+  min-height: 92px;
+  max-height: 140px;
 }
 
 .typed-output {
   flex: 1;
   resize: none;
-  padding: 12px 14px;
+  padding: 10px 12px;
   border-radius: var(--radius);
   border: 1px solid var(--border);
   background: var(--surface);
   color: var(--text);
-  font-size: 24px;
+  font-size: 20px;
   line-height: 1.35;
   font-family: ui-monospace, "SF Mono", Menlo, monospace;
 }
 
 .typed-output:focus {
-  outline: none;
-  border-color: var(--accent);
+  outline: 1px solid var(--accent);
 }
 
 .text-actions {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  width: 108px;
+  gap: 6px;
+  min-width: 108px;
 }
 
 .text-actions .btn {
   flex: 1;
-  height: auto;
 }

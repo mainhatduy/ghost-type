@@ -1,0 +1,9 @@
+{
+  "text": "hello",
+  "style": "10-finger",
+  "wpm": 55,
+  "seed": 17,
+  "blend": 0.55,
+  "shift": 0.02,
+  "camera": {"elevation_deg": 48, "sigma_xy": 0.002, "sigma_z": 0.004}
+}

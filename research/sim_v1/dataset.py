@@ -4,15 +4,23 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import tempfile
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
 import numpy as np
 
-from research.sim_v1.keyboard import VirtualKeyboard
+from research.sim_v1.hand_model import BONE_EDGES, FINGERTIP_INDICES
+from research.sim_v1.keyboard import (
+    KeyboardTransform,
+    VirtualKeyboard,
+    apply_backspaces,
+    char_to_token,
+)
 from research.sim_v1.kinematics import simulate_trajectory
-from research.sim_v1.noise import CameraNoiseConfig, apply_camera_and_noise
-from research.sim_v1.persona import STYLE_BUCKETS, TypingPersona, plan_keystrokes, sample_persona
+from research.sim_v1.noise import CameraNoiseConfig, observe, project_points
+from research.sim_v1.persona import TypingPersona, plan_keystrokes
 
 SAMPLE_CORPUS: tuple[str, ...] = (
     "the quick brown fox jumps over the lazy dog.",
@@ -36,6 +44,8 @@ class KeyEvent:
     finger_id: int
     rel_x: float
     rel_y: float
+    event_id: int
+    frame_peak: int
 
 
 @dataclass(frozen=True)
@@ -52,6 +62,10 @@ class Episode:
     fps: int
     split: str
     seed: int
+    world_xyz_m: np.ndarray
+    frame_captured: np.ndarray
+    swapped: np.ndarray
+    recipe: dict
 
 
 def assign_persona_split(persona_id: str) -> str:
@@ -72,75 +86,178 @@ def generate_episode(
     split: str | None = None,
     add_noise: bool = True,
     noise_config: CameraNoiseConfig | None = None,
+    *,
+    motion: str | None = None,
+    blend: float = 0.0,
+    shift: float = 0.0,
+    edits: dict[int, dict[str, int]] | None = None,
 ) -> Episode:
-    """Generate a single deterministic 60 FPS typing episode."""
-    rng = np.random.default_rng(seed)
-    keyboard = VirtualKeyboard(transform=persona.keyboard_transform)
-    planned = plan_keystrokes(persona, keyboard, text, rng=rng, fps=60)
-    landmarks_world, hand_present, raw_events = simulate_trajectory(persona, planned, fps=60)
+    """Build a replayable episode. Seeds for the camera and motor plan are independent."""
+    if not persona.wpm > 0 or not 0 <= persona.typo_prob <= 1:
+        raise ValueError("Invalid typing speed or typo probability")
+    if split is not None and split not in (("research",) if motion else ("train", "val", "test")):
+        raise ValueError("Invalid split")
+    camera_seed, noise_seed = np.random.SeedSequence(seed).spawn(2)
+    camera = noise_config or CameraNoiseConfig.sample(np.random.default_rng(camera_seed))
+    keyboard = VirtualKeyboard(persona.keyboard_transform)
+    planned = plan_keystrokes(
+        persona, keyboard, text, rng=np.random.default_rng(seed), edits=None if motion else edits
+    )
+    if motion:
+        from research.typing_motion.synthesis import generate
 
+        world, events, source = generate(motion, planned, persona, seed, blend, shift, edits)
+        present = np.ones((len(world), 2), bool)
+        split = "research"
+    else:
+        world, present, raw = simulate_trajectory(persona, planned, blend=blend, shift=shift)
+        world = world.astype(np.float32)
+        events = [
+            KeyEvent(**asdict(ev), event_id=i, frame_peak=round((k.t_press + k.t_release) * 30))
+            for i, (ev, k) in enumerate(zip(raw, planned, strict=True))
+        ]
     if add_noise:
-        landmarks_out, hand_present_out = apply_camera_and_noise(
-            landmarks_world, hand_present, rng=rng, config=noise_config
+        landmarks, present, captured, swapped = observe(
+            world, present, np.random.default_rng(noise_seed), camera
         )
     else:
-        landmarks_out = landmarks_world.astype(np.float32)
-        hand_present_out = hand_present
-
-    events = [
-        KeyEvent(
-            frame_press=ev.frame_press,
-            frame_release=ev.frame_release,
-            token=ev.token,
-            finger_id=ev.finger_id,
-            rel_x=float(ev.rel_x),
-            rel_y=float(ev.rel_y),
-        )
-        for ev in raw_events
-    ]
-
-    resolved_split = split if split is not None else assign_persona_split(persona.persona_id)
-    return Episode(
-        landmarks=landmarks_out,
-        hand_present=hand_present_out,
-        key_events=events,
-        persona_id=persona.persona_id,
-        style_bucket=persona.style_bucket,
-        active_fingers=list(persona.active_fingers),
+        landmarks = world.copy()
+        captured, swapped = np.ones(len(world), bool), np.zeros(len(world), bool)
+    split = split or assign_persona_split(persona.persona_id)
+    recipe = dict(
+        core_version=2,
+        persona=asdict(persona),
         text=text,
-        fps=60,
-        split=resolved_split,
         seed=seed,
+        split=split,
+        camera=asdict(camera),
+        add_noise=add_noise,
+        blend=blend,
+        shift=shift,
+        edits={str(i): edit for i, edit in (edits or {}).items()},
     )
+    if motion:
+        recipe.update(motion=motion, reference=source)
+    return Episode(
+        landmarks,
+        present,
+        events,
+        persona.persona_id,
+        persona.style_bucket,
+        list(persona.active_fingers),
+        apply_backspaces([e.token for e in events]),
+        60,
+        split,
+        seed,
+        world,
+        captured,
+        swapped,
+        recipe,
+    )
+
+
+def replay(recipe: dict) -> Episode:
+    if recipe["core_version"] != 2:
+        raise ValueError("Unsupported core version")
+    data = dict(recipe["persona"])
+    data["keyboard_transform"] = KeyboardTransform(**data["keyboard_transform"])
+    data["active_fingers"] = tuple(data["active_fingers"])
+    return generate_episode(
+        TypingPersona(**data),
+        recipe["text"],
+        recipe["seed"],
+        recipe["split"],
+        recipe["add_noise"],
+        CameraNoiseConfig(**recipe["camera"]),
+        motion=recipe.get("motion"),
+        blend=recipe["blend"],
+        shift=recipe["shift"],
+        edits={int(i): entry for i, entry in recipe["edits"].items()},
+    )
+
+
+def atomic_write(path: Path, write):
+    path.parent.mkdir(exist_ok=True, parents=True)
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as tmp:
+        try:
+            write(tmp)
+            tmp.flush()
+            os.replace(tmp.name, path)
+        finally:
+            Path(tmp.name).unlink(missing_ok=True)
+
+
+def write_json(path: Path, data):
+    atomic_write(path, lambda f: f.write(json.dumps(data, indent=2, allow_nan=False).encode()))
 
 
 def export_episode(episode: Episode, out_dir: Path, episode_name: str) -> tuple[Path, Path]:
-    """Write episode arrays to .npz and metadata + key_events to .json."""
-    split_dir = out_dir / episode.split
-    split_dir.mkdir(parents=True, exist_ok=True)
-
-    npz_path = split_dir / f"{episode_name}.npz"
-    json_path = split_dir / f"{episode_name}.json"
-
-    np.savez_compressed(
-        npz_path,
-        landmarks=episode.landmarks.astype(np.float32),
-        hand_present=episode.hand_present.astype(bool),
+    if Path(episode_name).name != episode_name or not episode_name:
+        raise ValueError("Expected a simple episode name")
+    if episode.recipe.get("motion") and episode.split != "research":
+        raise ValueError("Motion reference exports must stay in the research split")
+    root = Path(out_dir) / episode.split
+    npz = root / (episode_name + ".npz")
+    meta_path = root / (episode_name + ".json")
+    n = len(episode.landmarks)
+    atomic_write(
+        npz,
+        lambda f: np.savez_compressed(
+            f,
+            **(
+                {"credit": episode.recipe["reference"]["credit"]}
+                if episode.recipe.get("motion")
+                else {}
+            ),
+            landmarks=episode.landmarks,
+            hand_present=episode.hand_present,
+            world_xyz_m=episode.world_xyz_m,
+            ideal_xy=project_points(
+                episode.world_xyz_m, CameraNoiseConfig(**episode.recipe["camera"])
+            )[..., :2].astype(np.float32),
+            frame_captured=episode.frame_captured,
+            swapped=episode.swapped,
+            timestamps=np.arange(n, dtype=float) / episode.fps,
+        ),
     )
-
     meta = {
-        "persona_id": episode.persona_id,
-        "style_bucket": episode.style_bucket,
-        "active_fingers": episode.active_fingers,
-        "text": episode.text,
-        "fps": episode.fps,
-        "split": episode.split,
-        "seed": episode.seed,
-        "num_frames": int(episode.landmarks.shape[0]),
-        "key_events": [asdict(ev) for ev in episode.key_events],
+        k: getattr(episode, k)
+        for k in (
+            "persona_id",
+            "style_bucket",
+            "active_fingers",
+            "text",
+            "fps",
+            "split",
+            "seed",
+            "recipe",
+        )
     }
-    json_path.write_text(json.dumps(meta, indent=2), encoding="utf-8")
-    return npz_path, json_path
+    meta.update(
+        schema=2,
+        num_frames=n,
+        coordinates="image_xy_wrist_z" if episode.recipe["add_noise"] else "world_m",
+        hands=["left", "right"],
+        edges=BONE_EDGES,
+        tips=FINGERTIP_INDICES,
+        target=apply_backspaces([char_to_token(ch) for ch in episode.recipe["text"]]),
+        key_events=[asdict(ev) for ev in episode.key_events],
+        sha256=hashlib.sha256(npz.read_bytes()).hexdigest(),
+    )
+    write_json(meta_path, meta)
+    return npz, meta_path
+
+
+def read_episode(path: Path):
+    meta = json.loads(path.read_text())
+    if meta.get("schema") != 2:
+        raise ValueError("Legacy episode with ambiguous coordinates. Regenerate with Core v2.")
+    npz = path.with_suffix(".npz")
+    if hashlib.sha256(npz.read_bytes()).hexdigest() != meta["sha256"]:
+        raise ValueError("Incomplete or mismatched episode")
+    with np.load(npz, allow_pickle=False) as f:
+        arrays = dict(f)
+    return meta, arrays
 
 
 def generate_dataset(
@@ -149,55 +266,9 @@ def generate_dataset(
     episodes_per_persona: int = 3,
     seed: int = 42,
     add_noise: bool = True,
-) -> list[dict[str, object]]:
-    """Generate a persona-disjoint dataset across train, val, and test splits."""
-    out_path = Path(out_dir)
-    out_path.mkdir(parents=True, exist_ok=True)
-    rng = np.random.default_rng(seed)
+    *,
+    workers: int = 1,
+):
+    from research.sim_v1.batch import build
 
-    # Partition personas deterministically so every split is non-empty for >= 3 personas
-    n_train = max(1, int(round(0.70 * num_personas)))
-    n_val = max(1, int(round(0.15 * num_personas))) if num_personas >= 3 else 0
-    if n_train + n_val >= num_personas and num_personas >= 3:
-        n_train = max(1, num_personas - 2)
-        n_val = 1
-
-    manifest: list[dict[str, object]] = []
-
-    for p_idx in range(num_personas):
-        if p_idx < n_train:
-            split = "train"
-        elif p_idx < n_train + n_val:
-            split = "val"
-        else:
-            split = "test"
-
-        persona_id = f"persona_{p_idx:04d}"
-        style = STYLE_BUCKETS[p_idx % len(STYLE_BUCKETS)]
-        persona = sample_persona(persona_id=persona_id, rng=rng, style_bucket=style)
-
-        for e_idx in range(episodes_per_persona):
-            ep_seed = int(rng.integers(0, 2**31 - 1))
-            text = SAMPLE_CORPUS[(p_idx * episodes_per_persona + e_idx) % len(SAMPLE_CORPUS)]
-            ep = generate_episode(
-                persona=persona,
-                text=text,
-                seed=ep_seed,
-                split=split,
-                add_noise=add_noise,
-            )
-            ep_name = f"{persona_id}_ep{e_idx:03d}"
-            npz_p, json_p = export_episode(ep, out_path, ep_name)
-            manifest.append(
-                {
-                    "episode_id": ep_name,
-                    "persona_id": persona_id,
-                    "style_bucket": persona.style_bucket,
-                    "split": split,
-                    "npz": str(npz_p.relative_to(out_path)),
-                    "json": str(json_p.relative_to(out_path)),
-                }
-            )
-
-    (out_path / "manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
-    return manifest
+    return build(Path(out_dir), num_personas, episodes_per_persona, seed, add_noise, workers)
