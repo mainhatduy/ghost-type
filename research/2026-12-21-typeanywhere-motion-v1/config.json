@@ -1,67 +1,51 @@
 {
-  "experiment": "2026-12-21-typeanywhere-motion-v1",
+  "version": "v1.1",
+  "modal_profile": "redboyvn1789",
+  "gpu": "L40S",
+  "precision": "bf16",
   "seed": 20261221,
-  "data": {
-    "train_donors": ["221357", "915322", "216367"],
-    "val_donors": ["106194"],
-    "test_donors": ["173269"],
-    "train_episodes": 3000,
-    "train_breakdown": {
-      "motion_matching": 2250,
-      "idle": 150,
-      "procedural_sim_v1": 600
-    },
-    "val_episodes": 250,
-    "test_episodes": 250,
-    "train_phrases": 190,
-    "val_phrases": 50,
-    "test_phrases": 50,
-    "reprojection_ranges": {
-      "elevation_deg": [30.0, 84.0],
-      "azimuth_deg": [-20.0, 20.0],
-      "camera_distance": [0.35, 0.75]
-    },
-    "license": "How We Type derived episodes are CC BY-NC 4.0 research-only."
-  },
-  "features": {
-    "dim": 459,
-    "aspect_ratio": 1.7777777777777777,
-    "fps": 60.0,
-    "ema_alpha": 0.35,
-    "palm_invariant": true,
-    "virtual_keyboard": false
-  },
-  "stage1_motion_conformer": {
-    "d_model": 192,
-    "n_layers": 5,
-    "n_heads": 6,
+  "feature_dim": 495,
+  "per_hand_dim": 246,
+  "stage1": {
+    "model": "CausalMotionConformer",
+    "stem": "Linear->LayerNorm->SiLU->Dropout",
+    "d_model": 224,
+    "n_layers": 6,
+    "n_heads": 7,
     "attn_window": 96,
-    "conv_kernel": 7,
+    "conv_kernel": 9,
     "ffn_expansion": 3,
-    "dropout": 0.1,
-    "params": 3640358,
-    "epochs": 12,
-    "batch_size": 24,
-    "lr": 0.0012,
-    "tap_pos_weight": 6.0,
-    "best_val_loss": 9.1341
+    "params": 5899344,
+    "views_per_episode": 3,
+    "epochs": 50,
+    "batch_size": 32,
+    "lr": 0.001,
+    "tap_sigma": 1.0,
+    "tap_pos_weight": 2.0
   },
-  "stage2_motion_bert": {
-    "backbone": "google/bert_uncased_L-4_H-512_A-8",
-    "params": 29068321,
-    "lm_dataset": "Salesforce/wikitext (wikitext-103-raw-v1, train)",
-    "lm_pairs": 120000,
-    "key_dropout_prob": 0.35,
-    "steps": 1875,
-    "batch_size": 64,
-    "lr": 0.00005,
-    "best_val_loss": 0.0431
+  "stage2": {
+    "model": "MotionBertForTyping",
+    "pretrained_name": "google/bert_uncased_L-4_H-512_A-8",
+    "params": 28543009,
+    "phase_2a_lm_pairs": 150000,
+    "phase_2a_steps": 10000,
+    "phase_2a_batch_size": 128,
+    "phase_2a_lr": 0.00025,
+    "phase_2a_key_dropout": 0.5,
+    "phase_2b_sequences": 8550,
+    "phase_2b_steps": 1500,
+    "phase_2b_batch_size": 64,
+    "phase_2b_lr": 5e-05,
+    "phase_2b_key_dropout": 0.3
   },
-  "modal": {
-    "profile": "redboyvn1789",
-    "volume": "ghosttype-research-vol",
-    "gpu": "L40S",
-    "precision": "bf16",
-    "budget_cap_usd": 3.0
+  "calibration": {
+    "optimal_tap_threshold": 0.35,
+    "optimal_prior_alpha": 0.45,
+    "prior_alpha_sweep_val_cer": {
+      "0.0": 0.673,
+      "0.15": 0.6696,
+      "0.3": 0.6674,
+      "0.45": 0.6663
+    }
   }
 }

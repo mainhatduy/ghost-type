@@ -147,12 +147,13 @@ class GhostTypeNeuralDecoder:
         tokenizer: Any | None = None,
         *,
         device: torch.device | str = "cpu",
-        tap_threshold: float = 0.45,
-        min_tap_gap_frames: int = 4,
+        tap_threshold: float = 0.50,
+        min_tap_gap_frames: int = 5,
         aspect_ratio: float = 16.0 / 9.0,
         fps: float = 60.0,
         mirrored: bool = False,
         use_key_prior: bool = True,
+        prior_alpha: float = 0.20,
         max_compose_taps: int = 48,
     ) -> None:
         self.motion_model = motion_model
@@ -163,6 +164,7 @@ class GhostTypeNeuralDecoder:
         self.min_tap_gap_frames = int(min_tap_gap_frames)
         self.fps = float(fps)
         self.use_key_prior = bool(use_key_prior)
+        self.prior_alpha = float(prior_alpha)
         self.max_compose_taps = int(max_compose_taps)
 
         self.motion_model.to(self.device).eval()
@@ -199,17 +201,29 @@ class GhostTypeNeuralDecoder:
         model_dir: Path | str = DEFAULT_MODEL_DIR,
         *,
         device: str = "auto",
-        tap_threshold: float = 0.45,
+        tap_threshold: float | None = None,
+        prior_alpha: float | None = None,
         mirrored: bool = False,
     ) -> GhostTypeNeuralDecoder:
-        motion_model, bert_model, tokenizer, _ = load_trained_models(model_dir, device=device)
+        motion_model, bert_model, tokenizer, meta = load_trained_models(model_dir, device=device)
         dev = next(motion_model.parameters()).device
+        th = (
+            float(tap_threshold)
+            if tap_threshold is not None
+            else float(meta.get("optimal_tap_threshold", 0.50))
+        )
+        alpha = (
+            float(prior_alpha)
+            if prior_alpha is not None
+            else float(meta.get("optimal_prior_alpha", 0.20))
+        )
         return cls(
             motion_model=motion_model,
             bert_model=bert_model,
             tokenizer=tokenizer,
             device=dev,
-            tap_threshold=tap_threshold,
+            tap_threshold=th,
+            prior_alpha=alpha,
             mirrored=mirrored,
         )
 
@@ -257,6 +271,7 @@ class GhostTypeNeuralDecoder:
             kp,
             top_k=3,
             use_key_prior=self.use_key_prior,
+            prior_alpha=self.prior_alpha,
             device=self.device,
         )
         self.candidates = cands

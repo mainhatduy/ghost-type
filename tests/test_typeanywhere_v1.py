@@ -30,8 +30,12 @@ from research.typeanywhere_v1.dataset import NUM_PRINTABLE_CLASSES
 from research.typeanywhere_v1.evaluate import compute_cer, compute_wer, greedy_ctc_decode
 from research.typeanywhere_v1.features import (
     FEATURE_DIM,
+    MIDDLE_MCP,
+    WRIST,
     PalmInvariantMotionFeatures,
+    _palm_basis_from_hand,
     extract_motion_features,
+    to_isotropic,
 )
 from research.typeanywhere_v1.motion_model import CausalMotionConformer
 from research.typeanywhere_v1.pipeline import DEFAULT_MODEL_DIR, GhostTypeNeuralDecoder
@@ -127,21 +131,52 @@ def test_features_translation_and_180_rotation_invariance() -> None:
     np.testing.assert_allclose(rotated, base, atol=1e-4, rtol=1e-4)
 
 
+def test_palm_basis_ey_positive_on_both_hands() -> None:
+    landmarks, _ = _synthetic_hand_sequence(num_frames=1)
+    hands_iso = to_isotropic(landmarks[0], aspect_ratio=16.0 / 9.0)
+    for slot in (0, 1):
+        hand = hands_iso[slot]
+        basis, scale = _palm_basis_from_hand(hand, hand_slot=slot)
+        assert scale > 0.0
+        vec_y = hand[MIDDLE_MCP] - hand[WRIST]
+        assert float(np.dot(basis[1], vec_y)) > 0.0
+        np.testing.assert_allclose(basis @ basis.T, np.eye(3), atol=1e-5)
+
+
+def test_features_noisy_episode_unit_scale_and_parity() -> None:
+    assert FEATURE_DIM == 495
+    rng = np.random.default_rng(123)
+    persona = sample_persona("scale_check", rng, style_bucket="10-finger")
+    ep = generate_episode(persona=persona, text="hello world", seed=123, add_noise=True)
+    batch = extract_motion_features(ep.landmarks, ep.hand_present)
+    assert batch.shape[1] == 495
+    assert np.isfinite(batch).all()
+    std_val = float(batch.std())
+    assert 0.1 < std_val < 2.0, f"Unexpected feature std={std_val}"
+
+    extractor = PalmInvariantMotionFeatures()
+    streamed = np.stack(
+        [extractor.step(ep.landmarks[t], ep.hand_present[t]) for t in range(ep.landmarks.shape[0])],
+        axis=0,
+    )
+    np.testing.assert_allclose(streamed, batch, atol=1e-5, rtol=0.0)
+
+
 def test_causal_motion_conformer_streaming_parity() -> None:
     torch.manual_seed(0)
     model = CausalMotionConformer(
-        d_model=192,
-        n_layers=5,
-        n_heads=6,
+        d_model=224,
+        n_layers=6,
+        n_heads=7,
         attn_window=96,
-        conv_kernel=7,
+        conv_kernel=9,
         ffn_expansion=3,
         dropout=0.0,
     )
     model.eval()
 
     n_params = sum(p.numel() for p in model.parameters())
-    assert 2_500_000 <= n_params <= 4_200_000
+    assert 4_000_000 <= n_params <= 7_000_000
 
     x = torch.randn(1, 28, FEATURE_DIM)
     with torch.no_grad():
@@ -187,6 +222,17 @@ def test_motion_bert_for_typing_tiny_and_candidates() -> None:
     cands = model.decode_candidates(prefix_ids, fp, kp, top_k=3)
     assert 1 <= len(cands) <= 3
     assert all(len(c) == 6 for c in cands)
+
+    # key_gate=0.0 must completely zero out key_adapter regardless of log_key_probs
+    p_t = torch.tensor([prefix_ids], dtype=torch.long)
+    p_m = torch.ones_like(p_t)
+    fp_t = torch.from_numpy(fp).unsqueeze(0)
+    t_m = torch.ones((1, 6), dtype=torch.long)
+    lkp_a = torch.randn((1, 6, NUM_PRINTABLE_CLASSES))
+    lkp_b = torch.randn((1, 6, NUM_PRINTABLE_CLASSES)) * 5.0
+    out_a = model(p_t, p_m, fp_t, lkp_a, t_m, key_gate=0.0)
+    out_b = model(p_t, p_m, fp_t, lkp_b, t_m, key_gate=0.0)
+    torch.testing.assert_close(out_a, out_b, atol=1e-6, rtol=0.0)
 
 
 def test_metrics_and_ctc_decode() -> None:

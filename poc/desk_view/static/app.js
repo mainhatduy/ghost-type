@@ -153,7 +153,7 @@ function connectWebSocket() {
       config: {
         aspect_ratio: getAspectRatio(),
         tap_threshold: Number(els.tapThresholdSlider.value),
-        mirrored: state.flipH,
+        mirrored: Boolean(state.flipH) !== Boolean(state.flipV),
       },
     });
   });
@@ -630,12 +630,19 @@ function bindEvents() {
   els.flipHBtn.addEventListener("click", () => {
     state.flipH = !state.flipH;
     els.flipHBtn.setAttribute("aria-pressed", String(state.flipH));
-    sendWs({ type: "config", config: { mirrored: state.flipH } });
+    sendWs({
+      type: "config",
+      config: { mirrored: Boolean(state.flipH) !== Boolean(state.flipV) },
+    });
   });
 
   els.flipVBtn.addEventListener("click", () => {
     state.flipV = !state.flipV;
     els.flipVBtn.setAttribute("aria-pressed", String(state.flipV));
+    sendWs({
+      type: "config",
+      config: { mirrored: Boolean(state.flipH) !== Boolean(state.flipV) },
+    });
   });
 
   els.tapThresholdSlider.addEventListener("input", () => {

@@ -252,8 +252,9 @@ def _generate_one_episode(args: tuple[EpisodeSpec, str]) -> dict[str, Any]:
         rng=persona_rng,
         style_bucket=spec.style_bucket,
     )
-    # Override WPM to match randomized spec range (38..98)
+    # Override WPM to match randomized spec range (38..98) and disable unmodeled typos
     object.__setattr__(persona, "wpm", spec.wpm)
+    object.__setattr__(persona, "typo_prob", 0.0)
 
     noise_cfg = CameraNoiseConfig(
         elevation_deg=spec.elevation_deg,
@@ -382,7 +383,7 @@ def build_frame_targets(
     token_idx: np.ndarray,
     finger_id: np.ndarray,
     *,
-    tap_sigma: float = 1.25,
+    tap_sigma: float = 1.0,
     window: int = 2,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Construct CTC, Gaussian tap-peak, 10-finger, and 34-key targets."""
@@ -408,8 +409,134 @@ def build_frame_targets(
     return ctc, tap, finger, key
 
 
+def _project_and_extract_one(
+    args: tuple[str, dict[str, Any], int, bool, int],
+) -> dict[str, Any]:
+    """Worker to project one episode view and extract 495-dim features into RAM."""
+    data_dir_str, rec, view_seed, reproject, max_frames = args
+    npz_path = Path(data_dir_str) / rec["path"]
+    with np.load(npz_path, allow_pickle=False) as d:
+        world = d["world_xyz_m"]
+        landmarks = d["landmarks"]
+        hand_present = d["hand_present"]
+        frame_peak = d["frame_peak"]
+        token_idx = d["token_idx"]
+        finger_id = d["finger_id"]
+
+    if reproject:
+        rng = np.random.default_rng(view_seed)
+        cfg = CameraNoiseConfig(
+            elevation_deg=float(rng.uniform(30.0, 84.0)),
+            azimuth_deg=float(rng.uniform(-20.0, 20.0)),
+            camera_distance=float(rng.uniform(0.35, 0.75)),
+            sigma_xy=float(rng.uniform(0.0010, 0.0032)),
+            sigma_z=float(rng.uniform(0.0035, 0.0095)),
+            frame_dropout_prob=float(rng.uniform(0.0, 0.010)),
+            landmark_dropout_prob=float(rng.uniform(0.0, 0.008)),
+            handedness_flicker_prob=float(rng.uniform(0.0, 0.004)),
+            skip_prob=float(rng.uniform(0.0, 0.005)),
+        )
+        base_present = np.ones((world.shape[0], 2), dtype=bool)
+        landmarks, hand_present, _, _ = observe(world, base_present, rng, cfg)
+        # Random depth-scale jitter matching front vs warped Desk View cameras
+        z_scale = float(rng.uniform(0.35, 1.35))
+        landmarks = landmarks.copy()
+        landmarks[..., 2] = landmarks[..., 2] * z_scale
+        # 50% random 180° in-plane image rotation
+        if rng.random() < 0.5:
+            landmarks[..., 0] = 1.0 - landmarks[..., 0]
+            landmarks[..., 1] = 1.0 - landmarks[..., 1]
+
+    if landmarks.shape[0] > max_frames:
+        landmarks = landmarks[:max_frames]
+        hand_present = hand_present[:max_frames]
+        keep = frame_peak < max_frames
+        frame_peak = frame_peak[keep]
+        token_idx = token_idx[keep]
+        finger_id = finger_id[keep]
+
+    feats = extract_motion_features(landmarks, hand_present)
+    ctc, tap, finger, key = build_frame_targets(
+        num_frames=feats.shape[0],
+        frame_peak=frame_peak,
+        token_idx=token_idx,
+        finger_id=finger_id,
+    )
+    return {
+        "features": feats.astype(np.float16),
+        "ctc_targets": ctc,
+        "tap_targets": tap.astype(np.float16),
+        "finger_targets": finger,
+        "key_targets": key,
+        "frame_peak": frame_peak,
+        "token_idx": token_idx,
+        "finger_id": finger_id,
+        "text": rec["text"],
+        "kind": rec["kind"],
+        "style_bucket": rec["style_bucket"],
+        "elevation_bucket": rec["elevation_bucket"],
+    }
+
+
+def precompute_projected_views(
+    data_dir: Path | str,
+    split: str,
+    *,
+    views_per_episode: int = 3,
+    workers: int = 8,
+    seed: int = 20261221,
+    reproject: bool = True,
+    max_frames: int = 960,
+) -> list[dict[str, Any]]:
+    """Pre-extract projected 495-dim feature views into RAM using ProcessPoolExecutor."""
+    d_path = Path(data_dir)
+    manifest = json.loads((d_path / "manifest.json").read_text(encoding="utf-8"))
+    records: list[dict[str, Any]] = manifest["splits"][split]
+
+    tasks: list[tuple[str, dict[str, Any], int, bool, int]] = []
+    for vi in range(views_per_episode):
+        for ri, rec in enumerate(records):
+            v_seed = seed + vi * 100_003 + ri * 997
+            tasks.append((str(d_path), rec, v_seed, reproject, max_frames))
+
+    if workers <= 1:
+        return [_project_and_extract_one(t) for t in tasks]
+    with ProcessPoolExecutor(max_workers=workers) as ex:
+        return list(ex.map(_project_and_extract_one, tasks, chunksize=16))
+
+
+class PrecomputedMotionDataset(Dataset):
+    """Fast in-RAM PyTorch Dataset over pre-extracted feature views."""
+
+    def __init__(self, items: list[dict[str, Any]], *, feat_noise_std: float = 0.0) -> None:
+        self.items = items
+        self.feat_noise_std = float(feat_noise_std)
+
+    def __len__(self) -> int:
+        return len(self.items)
+
+    def __getitem__(self, idx: int) -> dict[str, Any]:
+        it = self.items[idx]
+        feats = torch.from_numpy(it["features"].astype(np.float32))
+        if self.feat_noise_std > 0.0:
+            feats = feats + torch.randn_like(feats) * self.feat_noise_std
+        ctc_t = torch.from_numpy(it["ctc_targets"])
+        return {
+            "features": feats,
+            "length": int(feats.shape[0]),
+            "ctc_targets": ctc_t,
+            "ctc_length": int(ctc_t.shape[0]),
+            "tap_targets": torch.from_numpy(it["tap_targets"].astype(np.float32)),
+            "finger_targets": torch.from_numpy(it["finger_targets"]),
+            "key_targets": torch.from_numpy(it["key_targets"]),
+            "text": it["text"],
+            "style_bucket": it["style_bucket"],
+            "elevation_bucket": it["elevation_bucket"],
+        }
+
+
 class MotionTypingDataset(Dataset):
-    """PyTorch Dataset returning causal 459-dim features and multi-task targets."""
+    """PyTorch Dataset returning causal 495-dim features and multi-task targets."""
 
     def __init__(
         self,
@@ -455,9 +582,15 @@ class MotionTypingDataset(Dataset):
                 handedness_flicker_prob=float(rng.uniform(0.0, 0.004)),
                 skip_prob=float(rng.uniform(0.0, 0.005)),
             )
-            # Re-project all-present baseline world pose
+            # Re-project all-present baseline world pose with depth-scale and 180° aug
             base_present = np.ones((world.shape[0], 2), dtype=bool)
             landmarks, hand_present, _, _ = observe(world, base_present, rng, cfg)
+            z_scale = float(rng.uniform(0.35, 1.35))
+            landmarks = landmarks.copy()
+            landmarks[..., 2] = landmarks[..., 2] * z_scale
+            if rng.random() < 0.5:
+                landmarks[..., 0] = 1.0 - landmarks[..., 0]
+                landmarks[..., 1] = 1.0 - landmarks[..., 1]
 
         if landmarks.shape[0] > self.max_frames:
             landmarks = landmarks[: self.max_frames]

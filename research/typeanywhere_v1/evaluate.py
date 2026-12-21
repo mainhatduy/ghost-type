@@ -23,7 +23,7 @@ from research.typeanywhere_v1.dataset import (
     PRINTABLE_TOKENS,
     TOKEN_TO_PRINTABLE_IDX,
 )
-from research.typeanywhere_v1.features import extract_motion_features
+from research.typeanywhere_v1.features import PER_HAND_DIM, extract_motion_features
 from research.typeanywhere_v1.motion_model import CausalMotionConformer
 from research.typeanywhere_v1.pipeline import (
     DEFAULT_MODEL_DIR,
@@ -158,17 +158,17 @@ def heuristic_baseline_decode(features: np.ndarray) -> tuple[list[int], list[int
         best_val = 0.0
         bf = 3
         for h in range(2):
-            off = h * 228 + 63
+            off = h * PER_HAND_DIM + 63
             for d_i, j in enumerate(tip_ids):
-                vz = -float(features[t, off + j * 3 + 2])
+                vz = float(features[t, off + j * 3 + 2])
                 if vz > best_val:
                     best_val = vz
                     bf = (4 - d_i) if h == 0 else (5 + d_i)
         scores[t] = best_val
         best_finger[t] = bf
-    # Adaptive threshold relative to median/std
-    thr = max(1.5, float(np.percentile(scores, 92)) * 0.65)
-    peaks = detect_tap_peaks(scores, threshold=thr, min_gap=8)
+    # Adaptive threshold relative to 92nd percentile of unit-scaled velocity
+    thr = max(0.35, float(np.percentile(scores, 92)) * 0.65)
+    peaks = detect_tap_peaks(scores, threshold=thr, min_gap=6)
     fingers = [int(best_finger[p]) for p in peaks]
     text = "".join(_FINGER_HOME_CHAR[f] for f in fingers)
     return peaks, fingers, text
@@ -183,7 +183,9 @@ def evaluate_split(
     tokenizer: Any | None,
     *,
     device: torch.device | str = "cpu",
-    tap_threshold: float = 0.45,
+    tap_threshold: float = 0.50,
+    prior_alpha: float = 0.20,
+    min_gap: int = 5,
 ) -> dict[str, Any]:
     """Evaluate Baseline 0, Model A, Model B, and Model C on a split."""
     ddir = Path(data_dir)
@@ -243,7 +245,7 @@ def evaluate_split(
         finger_probs = F.softmax(out["finger_logits"][0].float(), dim=-1).cpu().numpy()
         key_logits = out["key_logits"][0].float().cpu().numpy()
 
-        peaks = detect_tap_peaks(tap_prob, threshold=tap_threshold, min_gap=4)
+        peaks = detect_tap_peaks(tap_prob, threshold=tap_threshold, min_gap=min_gap)
         pred_fingers = [int(np.argmax(finger_probs[p])) for p in peaks]
         tp, fp, fn, fok, ftot = match_peaks_and_score(peaks, gt_peaks, pred_fingers, gt_fingers)
 
@@ -273,6 +275,7 @@ def evaluate_split(
                 kp_seq,
                 top_k=1,
                 use_key_prior=True,
+                prior_alpha=prior_alpha,
                 device=dev,
             )
             text_c = cands_c[0] if cands_c else ""

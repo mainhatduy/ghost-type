@@ -1,81 +1,260 @@
 {
   "mode": "full",
+  "version": "v1.1",
   "seed": 20261221,
   "device": "cuda",
   "gpu": "NVIDIA L40S",
   "params": {
-    "causal_motion_conformer": 3640358,
-    "motion_bert_for_typing": 29068321
+    "causal_motion_conformer": 5899344,
+    "motion_bert_for_typing": 28543009
+  },
+  "calibration": {
+    "optimal_tap_threshold": 0.35,
+    "optimal_prior_alpha": 0.45,
+    "prior_alpha_sweep_val_cer": {
+      "0.0": 0.673,
+      "0.15": 0.6696,
+      "0.3": 0.6674,
+      "0.45": 0.6663
+    }
   },
   "stage1": {
-    "epochs": 0,
-    "steps": 0,
-    "best_val_loss": 9.1341,
-    "elapsed_s": 0.2,
+    "views_per_episode": 3,
+    "epochs": 50,
+    "steps": 14100,
+    "best_val_loss": 15.6922,
+    "best_val_score": 0.8246,
+    "elapsed_s": 2367.52,
     "history": [
       {
-        "reused_checkpoint": "/vol/runs/full/motion_conformer.pt",
-        "best_val_loss": 9.134067448702725
+        "epoch": 5,
+        "train_loss": 4.4986,
+        "val_loss": 8.0566,
+        "val_ctc_cer": 0.6692,
+        "val_tap_f1": 0.7498,
+        "val_tap_thr": 0.35,
+        "val_finger_acc": 0.8617,
+        "val_score": 0.8634,
+        "lr": 0.000994
+      },
+      {
+        "epoch": 10,
+        "train_loss": 3.1681,
+        "val_loss": 9.4473,
+        "val_ctc_cer": 0.6928,
+        "val_tap_f1": 0.7535,
+        "val_tap_thr": 0.35,
+        "val_finger_acc": 0.8868,
+        "val_score": 0.8726,
+        "lr": 0.000943
+      },
+      {
+        "epoch": 15,
+        "train_loss": 2.4086,
+        "val_loss": 10.271,
+        "val_ctc_cer": 0.6671,
+        "val_tap_f1": 0.7633,
+        "val_tap_thr": 0.35,
+        "val_finger_acc": 0.8907,
+        "val_score": 0.8401,
+        "lr": 0.000847
+      },
+      {
+        "epoch": 20,
+        "train_loss": 1.8969,
+        "val_loss": 11.1781,
+        "val_ctc_cer": 0.6615,
+        "val_tap_f1": 0.7639,
+        "val_tap_thr": 0.35,
+        "val_finger_acc": 0.8908,
+        "val_score": 0.8341,
+        "lr": 0.000716
+      },
+      {
+        "epoch": 25,
+        "train_loss": 1.5546,
+        "val_loss": 12.7522,
+        "val_ctc_cer": 0.6703,
+        "val_tap_f1": 0.7643,
+        "val_tap_thr": 0.35,
+        "val_finger_acc": 0.8903,
+        "val_score": 0.843,
+        "lr": 0.000564
+      },
+      {
+        "epoch": 30,
+        "train_loss": 1.318,
+        "val_loss": 14.0225,
+        "val_ctc_cer": 0.6621,
+        "val_tap_f1": 0.7531,
+        "val_tap_thr": 0.35,
+        "val_finger_acc": 0.895,
+        "val_score": 0.838,
+        "lr": 0.000408
+      },
+      {
+        "epoch": 35,
+        "train_loss": 1.1608,
+        "val_loss": 15.3364,
+        "val_ctc_cer": 0.661,
+        "val_tap_f1": 0.7596,
+        "val_tap_thr": 0.35,
+        "val_finger_acc": 0.9005,
+        "val_score": 0.831,
+        "lr": 0.000265
+      },
+      {
+        "epoch": 40,
+        "train_loss": 1.0536,
+        "val_loss": 15.6922,
+        "val_ctc_cer": 0.6514,
+        "val_tap_f1": 0.7552,
+        "val_tap_thr": 0.35,
+        "val_finger_acc": 0.8985,
+        "val_score": 0.8246,
+        "lr": 0.00015
+      },
+      {
+        "epoch": 45,
+        "train_loss": 0.9926,
+        "val_loss": 16.6016,
+        "val_ctc_cer": 0.6598,
+        "val_tap_f1": 0.7506,
+        "val_tap_thr": 0.35,
+        "val_finger_acc": 0.8913,
+        "val_score": 0.8389,
+        "lr": 7.6e-05
+      },
+      {
+        "epoch": 50,
+        "train_loss": 0.9664,
+        "val_loss": 16.8516,
+        "val_ctc_cer": 0.6566,
+        "val_tap_f1": 0.7506,
+        "val_tap_thr": 0.35,
+        "val_finger_acc": 0.8948,
+        "val_score": 0.8339,
+        "lr": 5e-05
       }
     ]
   },
   "stage2": {
     "lm_stats": {
-      "source_sentences": 260193,
+      "source_sentences": 300190,
       "filtered_out": 0,
-      "num_pairs": 120000
+      "num_pairs": 150000
     },
-    "steps": 1875,
-    "best_val_loss": 0.0431,
-    "elapsed_s": 749.76,
-    "history": [
-      {
-        "step": 250,
-        "train_loss": 1.1584,
-        "val_loss": 0.1795,
-        "lr": 4.8e-05
-      },
-      {
-        "step": 500,
-        "train_loss": 0.6909,
-        "val_loss": 0.1262,
-        "lr": 4.3e-05
-      },
-      {
-        "step": 750,
-        "train_loss": 0.6648,
-        "val_loss": 0.0972,
-        "lr": 3.4e-05
-      },
+    "phase_2a_steps": 10000,
+    "phase_2b_sequences": 8550,
+    "best_val_loss": 0.0001,
+    "elapsed_s": 563.02,
+    "history_2a": [
       {
         "step": 1000,
-        "train_loss": 0.6559,
-        "val_loss": 0.0755,
-        "lr": 2.5e-05
+        "train_loss": 0.9651,
+        "val_loss": 0.0008,
+        "val_pure_finger_acc": 0.2994,
+        "val_fused_acc": 1.0,
+        "lr": 0.000248
       },
       {
-        "step": 1250,
-        "train_loss": 0.6328,
-        "val_loss": 0.0576,
-        "lr": 1.6e-05
+        "step": 2000,
+        "train_loss": 0.8118,
+        "val_loss": 0.0005,
+        "val_pure_finger_acc": 0.3086,
+        "val_fused_acc": 1.0,
+        "lr": 0.000236
+      },
+      {
+        "step": 3000,
+        "train_loss": 0.7995,
+        "val_loss": 0.0003,
+        "val_pure_finger_acc": 0.3005,
+        "val_fused_acc": 1.0,
+        "lr": 0.000212
+      },
+      {
+        "step": 4000,
+        "train_loss": 0.7715,
+        "val_loss": 0.0003,
+        "val_pure_finger_acc": 0.3508,
+        "val_fused_acc": 1.0,
+        "lr": 0.000179
+      },
+      {
+        "step": 5000,
+        "train_loss": 0.6914,
+        "val_loss": 0.0002,
+        "val_pure_finger_acc": 0.3716,
+        "val_fused_acc": 1.0,
+        "lr": 0.000141
+      },
+      {
+        "step": 6000,
+        "train_loss": 0.6249,
+        "val_loss": 0.0001,
+        "val_pure_finger_acc": 0.3615,
+        "val_fused_acc": 1.0,
+        "lr": 0.000102
+      },
+      {
+        "step": 7000,
+        "train_loss": 0.595,
+        "val_loss": 0.0001,
+        "val_pure_finger_acc": 0.3889,
+        "val_fused_acc": 1.0,
+        "lr": 6.6e-05
+      },
+      {
+        "step": 8000,
+        "train_loss": 0.5748,
+        "val_loss": 0.0001,
+        "val_pure_finger_acc": 0.3955,
+        "val_fused_acc": 1.0,
+        "lr": 3.8e-05
+      },
+      {
+        "step": 9000,
+        "train_loss": 0.5637,
+        "val_loss": 0.0001,
+        "val_pure_finger_acc": 0.3833,
+        "val_fused_acc": 1.0,
+        "lr": 1.9e-05
+      },
+      {
+        "step": 10000,
+        "train_loss": 0.5562,
+        "val_loss": 0.0001,
+        "val_pure_finger_acc": 0.3874,
+        "val_fused_acc": 1.0,
+        "lr": 1.3e-05
+      }
+    ],
+    "history_2b": [
+      {
+        "step": 300,
+        "train_loss": 0.7814,
+        "val_model_c_cer": 0.6694
+      },
+      {
+        "step": 600,
+        "train_loss": 0.5144,
+        "val_model_c_cer": 0.6704
+      },
+      {
+        "step": 900,
+        "train_loss": 0.4745,
+        "val_model_c_cer": 0.6704
+      },
+      {
+        "step": 1200,
+        "train_loss": 0.4486,
+        "val_model_c_cer": 0.6689
       },
       {
         "step": 1500,
-        "train_loss": 0.615,
-        "val_loss": 0.0479,
-        "lr": 9e-06
-      },
-      {
-        "step": 1750,
-        "train_loss": 0.6104,
-        "val_loss": 0.0444,
-        "lr": 5e-06
-      },
-      {
-        "step": 1875,
-        "train_loss": 0.6143,
-        "val_loss": 0.0431,
-        "lr": 5e-06
+        "train_loss": 0.44,
+        "val_model_c_cer": 0.6684
       }
     ]
   },
@@ -84,189 +263,189 @@
     "num_episodes": 250,
     "models": {
       "baseline_0": {
-        "cer": 1.0181,
-        "wer": 1.2468,
-        "tap_precision": 0.5653,
-        "tap_recall": 0.6136,
-        "tap_f1": 0.5885,
-        "finger_acc": 0.102,
+        "cer": 1.0164,
+        "wer": 1.1916,
+        "tap_precision": 0.541,
+        "tap_recall": 0.5557,
+        "tap_f1": 0.5482,
+        "finger_acc": 0.1951,
         "by_style": {
           "10-finger": {
-            "cer": 1.0346,
-            "wer": 1.2454,
+            "cer": 1.0226,
+            "wer": 1.2398,
             "n": 50
           },
           "2-finger": {
-            "cer": 0.9834,
-            "wer": 1.2318,
+            "cer": 0.9595,
+            "wer": 1.178,
             "n": 50
           },
           "4-finger": {
-            "cer": 1.0191,
-            "wer": 1.244,
+            "cer": 1.0263,
+            "wer": 1.221,
             "n": 50
           },
           "6-finger": {
-            "cer": 1.018,
-            "wer": 1.241,
+            "cer": 1.0197,
+            "wer": 1.1348,
             "n": 50
           },
           "8-finger": {
-            "cer": 1.0355,
-            "wer": 1.2721,
+            "cer": 1.0536,
+            "wer": 1.1843,
             "n": 50
           }
         },
         "by_elevation": {
           "desk_view": {
-            "cer": 1.0322,
-            "wer": 1.2351,
+            "cer": 1.105,
+            "wer": 1.2623,
             "n": 125
           },
           "front": {
-            "cer": 1.004,
-            "wer": 1.2586,
+            "cer": 0.9277,
+            "wer": 1.1209,
             "n": 125
           }
         }
       },
       "model_a_ctc": {
-        "cer": 0.7288,
-        "wer": 1.102,
-        "tap_precision": 0.4644,
-        "tap_recall": 0.9025,
-        "tap_f1": 0.6132,
-        "finger_acc": 0.3363,
+        "cer": 0.6519,
+        "wer": 0.9875,
+        "tap_precision": 0.8421,
+        "tap_recall": 0.6826,
+        "tap_f1": 0.754,
+        "finger_acc": 0.8991,
         "by_style": {
           "10-finger": {
-            "cer": 0.7287,
-            "wer": 1.1149,
+            "cer": 0.6392,
+            "wer": 0.9961,
             "n": 50
           },
           "2-finger": {
-            "cer": 0.7231,
-            "wer": 1.1063,
+            "cer": 0.6074,
+            "wer": 0.9642,
             "n": 50
           },
           "4-finger": {
-            "cer": 0.7267,
-            "wer": 1.1038,
+            "cer": 0.7048,
+            "wer": 0.9943,
             "n": 50
           },
           "6-finger": {
-            "cer": 0.7311,
-            "wer": 1.0931,
+            "cer": 0.6751,
+            "wer": 0.9914,
             "n": 50
           },
           "8-finger": {
-            "cer": 0.7342,
-            "wer": 1.0918,
+            "cer": 0.6329,
+            "wer": 0.9916,
             "n": 50
           }
         },
         "by_elevation": {
           "desk_view": {
-            "cer": 0.7324,
-            "wer": 1.077,
+            "cer": 0.6673,
+            "wer": 0.9779,
             "n": 125
           },
           "front": {
-            "cer": 0.7251,
-            "wer": 1.127,
+            "cer": 0.6365,
+            "wer": 0.9971,
             "n": 125
           }
         }
       },
       "model_b_typeanywhere": {
-        "cer": 1.8788,
-        "wer": 1.0,
-        "tap_precision": 0.4644,
-        "tap_recall": 0.9025,
-        "tap_f1": 0.6132,
-        "finger_acc": 0.3363,
+        "cer": 0.7054,
+        "wer": 1.0261,
+        "tap_precision": 0.8421,
+        "tap_recall": 0.6826,
+        "tap_f1": 0.754,
+        "finger_acc": 0.8991,
         "by_style": {
           "10-finger": {
-            "cer": 1.8666,
-            "wer": 1.0,
+            "cer": 0.6841,
+            "wer": 0.9805,
             "n": 50
           },
           "2-finger": {
-            "cer": 1.7742,
-            "wer": 1.0,
+            "cer": 0.736,
+            "wer": 1.2048,
             "n": 50
           },
           "4-finger": {
-            "cer": 1.9151,
-            "wer": 1.0,
+            "cer": 0.7364,
+            "wer": 1.0112,
             "n": 50
           },
           "6-finger": {
-            "cer": 1.9359,
-            "wer": 1.0,
+            "cer": 0.7146,
+            "wer": 0.9648,
             "n": 50
           },
           "8-finger": {
-            "cer": 1.9024,
-            "wer": 1.0,
+            "cer": 0.6559,
+            "wer": 0.9693,
             "n": 50
           }
         },
         "by_elevation": {
           "desk_view": {
-            "cer": 1.8497,
-            "wer": 1.0,
+            "cer": 0.7149,
+            "wer": 1.0273,
             "n": 125
           },
           "front": {
-            "cer": 1.908,
-            "wer": 1.0,
+            "cer": 0.6959,
+            "wer": 1.025,
             "n": 125
           }
         }
       },
       "model_c_ghosttype": {
-        "cer": 1.9142,
-        "wer": 1.0,
-        "tap_precision": 0.4644,
-        "tap_recall": 0.9025,
-        "tap_f1": 0.6132,
-        "finger_acc": 0.3363,
+        "cer": 0.6663,
+        "wer": 0.9918,
+        "tap_precision": 0.8421,
+        "tap_recall": 0.6826,
+        "tap_f1": 0.754,
+        "finger_acc": 0.8991,
         "by_style": {
           "10-finger": {
-            "cer": 1.9024,
-            "wer": 1.0,
+            "cer": 0.6428,
+            "wer": 0.9818,
             "n": 50
           },
           "2-finger": {
-            "cer": 1.81,
-            "wer": 1.0,
+            "cer": 0.6403,
+            "wer": 0.9822,
             "n": 50
           },
           "4-finger": {
-            "cer": 1.9485,
+            "cer": 0.7198,
             "wer": 1.0,
             "n": 50
           },
           "6-finger": {
-            "cer": 1.9727,
-            "wer": 1.0,
+            "cer": 0.6883,
+            "wer": 0.9887,
             "n": 50
           },
           "8-finger": {
-            "cer": 1.9373,
-            "wer": 1.0,
+            "cer": 0.6404,
+            "wer": 1.0064,
             "n": 50
           }
         },
         "by_elevation": {
           "desk_view": {
-            "cer": 1.887,
-            "wer": 1.0,
+            "cer": 0.6723,
+            "wer": 0.9932,
             "n": 125
           },
           "front": {
-            "cer": 1.9413,
-            "wer": 1.0,
+            "cer": 0.6603,
+            "wer": 0.9904,
             "n": 125
           }
         }
@@ -278,218 +457,218 @@
     "num_episodes": 250,
     "models": {
       "baseline_0": {
-        "cer": 1.0374,
-        "wer": 1.1788,
-        "tap_precision": 0.5722,
-        "tap_recall": 0.6389,
-        "tap_f1": 0.6037,
-        "finger_acc": 0.0928,
+        "cer": 1.0459,
+        "wer": 1.1143,
+        "tap_precision": 0.5306,
+        "tap_recall": 0.6034,
+        "tap_f1": 0.5647,
+        "finger_acc": 0.2526,
         "by_style": {
           "10-finger": {
-            "cer": 1.033,
-            "wer": 1.1682,
+            "cer": 1.0489,
+            "wer": 1.136,
             "n": 50
           },
           "2-finger": {
-            "cer": 0.9986,
-            "wer": 1.1371,
+            "cer": 1.0053,
+            "wer": 1.058,
             "n": 50
           },
           "4-finger": {
-            "cer": 1.0187,
-            "wer": 1.1695,
+            "cer": 1.0246,
+            "wer": 1.1596,
             "n": 50
           },
           "6-finger": {
-            "cer": 1.0535,
-            "wer": 1.1937,
+            "cer": 1.0408,
+            "wer": 1.0915,
             "n": 50
           },
           "8-finger": {
-            "cer": 1.0832,
-            "wer": 1.2254,
+            "cer": 1.11,
+            "wer": 1.1263,
             "n": 50
           }
         },
         "by_elevation": {
           "desk_view": {
-            "cer": 1.0577,
-            "wer": 1.1831,
+            "cer": 1.1093,
+            "wer": 1.1575,
             "n": 125
           },
           "front": {
-            "cer": 1.0171,
-            "wer": 1.1745,
+            "cer": 0.9826,
+            "wer": 1.071,
             "n": 125
           }
         }
       },
       "model_a_ctc": {
-        "cer": 0.7251,
-        "wer": 1.0783,
-        "tap_precision": 0.4578,
-        "tap_recall": 0.9184,
-        "tap_f1": 0.611,
-        "finger_acc": 0.1817,
+        "cer": 0.7141,
+        "wer": 0.9996,
+        "tap_precision": 0.9045,
+        "tap_recall": 0.7843,
+        "tap_f1": 0.8401,
+        "finger_acc": 0.9387,
         "by_style": {
           "10-finger": {
-            "cer": 0.7269,
-            "wer": 1.0857,
+            "cer": 0.7021,
+            "wer": 1.0011,
             "n": 50
           },
           "2-finger": {
-            "cer": 0.725,
-            "wer": 1.0795,
+            "cer": 0.7206,
+            "wer": 0.9955,
             "n": 50
           },
           "4-finger": {
-            "cer": 0.7227,
-            "wer": 1.0755,
+            "cer": 0.7075,
+            "wer": 0.9946,
             "n": 50
           },
           "6-finger": {
-            "cer": 0.7289,
-            "wer": 1.0637,
+            "cer": 0.7165,
+            "wer": 1.0086,
             "n": 50
           },
           "8-finger": {
-            "cer": 0.7218,
-            "wer": 1.0869,
+            "cer": 0.7238,
+            "wer": 0.9985,
             "n": 50
           }
         },
         "by_elevation": {
           "desk_view": {
-            "cer": 0.7273,
-            "wer": 1.0589,
+            "cer": 0.7145,
+            "wer": 0.9972,
             "n": 125
           },
           "front": {
-            "cer": 0.7228,
-            "wer": 1.0976,
+            "cer": 0.7137,
+            "wer": 1.0021,
             "n": 125
           }
         }
       },
       "model_b_typeanywhere": {
-        "cer": 1.9334,
-        "wer": 1.0,
-        "tap_precision": 0.4578,
-        "tap_recall": 0.9184,
-        "tap_f1": 0.611,
-        "finger_acc": 0.1817,
+        "cer": 0.7295,
+        "wer": 1.1402,
+        "tap_precision": 0.9045,
+        "tap_recall": 0.7843,
+        "tap_f1": 0.8401,
+        "finger_acc": 0.9387,
         "by_style": {
           "10-finger": {
-            "cer": 1.9785,
-            "wer": 1.0,
+            "cer": 0.7156,
+            "wer": 1.1211,
             "n": 50
           },
           "2-finger": {
-            "cer": 1.8331,
-            "wer": 1.0,
+            "cer": 0.7272,
+            "wer": 1.1617,
             "n": 50
           },
           "4-finger": {
-            "cer": 1.8605,
-            "wer": 1.0,
+            "cer": 0.7279,
+            "wer": 1.179,
             "n": 50
           },
           "6-finger": {
-            "cer": 1.9645,
-            "wer": 1.0,
+            "cer": 0.7366,
+            "wer": 1.1019,
             "n": 50
           },
           "8-finger": {
-            "cer": 2.0303,
-            "wer": 1.0,
+            "cer": 0.74,
+            "wer": 1.1371,
             "n": 50
           }
         },
         "by_elevation": {
           "desk_view": {
-            "cer": 1.9413,
-            "wer": 1.0,
+            "cer": 0.7268,
+            "wer": 1.1165,
             "n": 125
           },
           "front": {
-            "cer": 1.9254,
-            "wer": 1.0,
+            "cer": 0.7321,
+            "wer": 1.1638,
             "n": 125
           }
         }
       },
       "model_c_ghosttype": {
-        "cer": 1.9664,
-        "wer": 1.0,
-        "tap_precision": 0.4578,
-        "tap_recall": 0.9184,
-        "tap_f1": 0.611,
-        "finger_acc": 0.1817,
+        "cer": 0.7101,
+        "wer": 0.9995,
+        "tap_precision": 0.9045,
+        "tap_recall": 0.7843,
+        "tap_f1": 0.8401,
+        "finger_acc": 0.9387,
         "by_style": {
           "10-finger": {
-            "cer": 2.0116,
-            "wer": 1.0,
+            "cer": 0.6981,
+            "wer": 0.9892,
             "n": 50
           },
           "2-finger": {
-            "cer": 1.8663,
-            "wer": 1.0,
+            "cer": 0.7095,
+            "wer": 1.0058,
             "n": 50
           },
           "4-finger": {
-            "cer": 1.8922,
-            "wer": 1.0,
+            "cer": 0.7057,
+            "wer": 1.0012,
             "n": 50
           },
           "6-finger": {
-            "cer": 1.9976,
-            "wer": 1.0,
+            "cer": 0.7069,
+            "wer": 0.9914,
             "n": 50
           },
           "8-finger": {
-            "cer": 2.0644,
-            "wer": 1.0,
+            "cer": 0.7302,
+            "wer": 1.0099,
             "n": 50
           }
         },
         "by_elevation": {
           "desk_view": {
-            "cer": 1.9815,
-            "wer": 1.0,
+            "cer": 0.7038,
+            "wer": 0.997,
             "n": 125
           },
           "front": {
-            "cer": 1.9513,
-            "wer": 1.0,
+            "cer": 0.7164,
+            "wer": 1.002,
             "n": 125
           }
         }
       }
     }
   },
-  "total_elapsed_s": 911.92,
-  "est_gpu_cost_usd": 0.494,
+  "total_elapsed_s": 3284.9,
+  "est_gpu_cost_usd": 1.7793,
   "run_dir": "/vol/runs/full",
-  "local_latency_mps": {
-    "device": "mps:0",
-    "num_frames": 300,
-    "p50_ms": 2.011,
-    "p95_ms": 51.084,
-    "mean_ms": 8.726,
-    "max_ms": 246.505
+  "local_latency_macbook": {
+    "cpu": {
+      "device": "cpu",
+      "num_frames": 300,
+      "p50_ms": 1.561,
+      "p95_ms": 13.466,
+      "mean_ms": 2.944,
+      "max_ms": 16.469
+    },
+    "mps": {
+      "device": "mps:0",
+      "num_frames": 300,
+      "p50_ms": 2.038,
+      "p95_ms": 50.696,
+      "mean_ms": 13.7,
+      "max_ms": 380.191
+    }
   },
-  "local_latency_cpu": {
-    "device": "cpu",
-    "num_frames": 300,
-    "p50_ms": 1.215,
-    "p95_ms": 13.334,
-    "mean_ms": 2.762,
-    "max_ms": 16.454
-  },
-  "modal_runs": {
-    "smoke": "ap-Fn15BAmpiAptqYZ4YnfJdf",
-    "full_data_and_stage1": "ap-krmelxhPVcqj97ItoPtsn3",
-    "full_stage2_and_eval": "ap-Niglvwc6hmxOyfEdBZwH15"
-  },
-  "est_total_modal_cost_usd": 0.9
+  "modal_apps": {
+    "v1_1_smoke": "ap-0AGytT91X1d8wDEEYGHrMX",
+    "v1_1_full": "ap-6M4kgHi3xI84zZraoRV2Y9"
+  }
 }

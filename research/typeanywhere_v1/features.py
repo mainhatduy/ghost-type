@@ -1,401 +1,462 @@
-"""Strictly causal palm-invariant 459-dim motion feature extractor.
-
-No virtual keyboard coordinates or table origin are used anywhere.
-Coordinate convention:
-  - Input normalized image landmarks `(x, y, z)` in MediaPipe convention.
-  - Converted to isotropic width-normalized coordinates `(x, y / aspect_ratio, z)`
-    with default `aspect_ratio = 16.0 / 9.0` (1280x720).
-  - Left (`slot 0`) and Right (`slot 1`) assignment via 2D dorsal palm chirality,
-    invariant to 2D translation and 180-degree image-plane rotation.
-
-Per-frame feature layout (459 floats):
-  For each hand `h in (0=Left, 1=Right)` (228 floats):
-    - palm-local joint positions:             21 * 3 = 63
-    - palm-local causal velocities (1/s):     21 * 3 = 63
-    - palm-local causal accelerations (1/s²): 21 * 3 = 63
-    - palm-local wrist velocity (palm_w/s):            3   (clamped to [-15, 15])
-    - cosine of 15 digit bend angles:                 15
-    - joint validity mask:                            21
-  Inter-hand wrist vector in mean palm basis:          3
-  Total: 2 * 228 + 3 = 459
-"""
+"""Causal palm-invariant 495-dim unit-scaled motion feature extractor (no keyboard coords)."""
 
 from __future__ import annotations
 
 import numpy as np
 
-FEATURE_DIM: int = 459
-PER_HAND_DIM: int = 228
-DEFAULT_ASPECT_RATIO: float = 16.0 / 9.0
-DEFAULT_FPS: float = 60.0
-DEFAULT_EMA_ALPHA: float = 0.35
-
-# MediaPipe Hands landmark indices
+# MediaPipe 21-landmark indices
 WRIST = 0
-INDEX_MCP = 5
-MIDDLE_MCP = 9
-PINKY_MCP = 17
+THUMB_CMC, THUMB_MCP, THUMB_IP, THUMB_TIP = 1, 2, 3, 4
+INDEX_MCP, INDEX_PIP, INDEX_DIP, INDEX_TIP = 5, 6, 7, 8
+MIDDLE_MCP, MIDDLE_PIP, MIDDLE_DIP, MIDDLE_TIP = 9, 10, 11, 12
+RING_MCP, RING_PIP, RING_DIP, RING_TIP = 13, 14, 15, 16
+PINKY_MCP, PINKY_PIP, PINKY_DIP, PINKY_TIP = 17, 18, 19, 20
 
-# 15 digit bend angle triplets (parent, joint, child): 3 joints per 5 fingers
-_ANGLE_TRIPLETS: np.ndarray = np.array(
-    [
-        # Thumb
-        [0, 1, 2],
-        [1, 2, 3],
-        [2, 3, 4],
-        # Index
-        [0, 5, 6],
-        [5, 6, 7],
-        [6, 7, 8],
-        # Middle
-        [0, 9, 10],
-        [9, 10, 11],
-        [10, 11, 12],
-        # Ring
-        [0, 13, 14],
-        [13, 14, 15],
-        [14, 15, 16],
-        # Pinky
-        [0, 17, 18],
-        [17, 18, 19],
-        [18, 19, 20],
-    ],
-    dtype=np.int64,
+# 15 joint triples (a, b, c) for cosine bend angle at vertex b
+DIGIT_BEND_TRIPLES: tuple[tuple[int, int, int], ...] = (
+    # Thumb
+    (WRIST, THUMB_CMC, THUMB_MCP),
+    (THUMB_CMC, THUMB_MCP, THUMB_IP),
+    (THUMB_MCP, THUMB_IP, THUMB_TIP),
+    # Index
+    (WRIST, INDEX_MCP, INDEX_PIP),
+    (INDEX_MCP, INDEX_PIP, INDEX_DIP),
+    (INDEX_PIP, INDEX_DIP, INDEX_TIP),
+    # Middle
+    (WRIST, MIDDLE_MCP, MIDDLE_PIP),
+    (MIDDLE_MCP, MIDDLE_PIP, MIDDLE_DIP),
+    (MIDDLE_PIP, MIDDLE_DIP, MIDDLE_TIP),
+    # Ring
+    (WRIST, RING_MCP, RING_PIP),
+    (RING_MCP, RING_PIP, RING_DIP),
+    (RING_PIP, RING_DIP, RING_TIP),
+    # Pinky
+    (WRIST, PINKY_MCP, PINKY_PIP),
+    (PINKY_MCP, PINKY_PIP, PINKY_DIP),
+    (PINKY_PIP, PINKY_DIP, PINKY_TIP),
 )
 
+# Per-hand feature layout (246 floats):
+#   pts_local / 1.8:            21 * 3 = 63
+#   vel_1step / (dt * 8.0):     21 * 3 = 63
+#   vel_2step / (2 * dt * 8.0): 21 * 3 = 63
+#   wrist_vel / 4.0:                     3
+#   wrist_disp / 1.5:                    3
+#   bends:                              15
+#   bend_vel / (dt * 8.0):              15
+#   jvalid:                             21
+# Two hands (2 * 246 = 492) + inter-hand wrist vector (3) = 495
+PER_HAND_DIM = 246
+INTER_HAND_DIM = 3
+FEATURE_DIM = 2 * PER_HAND_DIM + INTER_HAND_DIM  # 495
 
-def _to_isotropic(pts: np.ndarray, aspect_ratio: float) -> np.ndarray:
-    """Convert normalized image (x, y, z) to isotropic width-normalized coordinates."""
-    out = np.asarray(pts, dtype=np.float64).copy()
-    out[..., 1] = out[..., 1] / aspect_ratio
+_EPS = 1e-6
+_FEAT_CLAMP = 4.0
+
+
+def to_isotropic(landmarks: np.ndarray, aspect_ratio: float = 16.0 / 9.0) -> np.ndarray:
+    """Convert normalized `(..., 3)` image coords `(x, y, z)` to isotropic `(x, y / AR, z)`."""
+    out = np.asarray(landmarks, dtype=np.float32).copy()
+    out[..., 1] = out[..., 1] / float(aspect_ratio)
     return out
 
 
-def _dorsal_chirality(hand_iso: np.ndarray) -> float:
-    """Compute 2D dorsal palm chirality scalar (invariant to translation & 180° rotation)."""
-    v_x = hand_iso[INDEX_MCP] - hand_iso[PINKY_MCP]
-    v_y = hand_iso[MIDDLE_MCP] - hand_iso[WRIST]
-    return float(v_x[0] * v_y[1] - v_x[1] * v_y[0])
+def dorsal_palm_chirality(hand_iso: np.ndarray, *, mirrored: bool = False) -> float:
+    """Compute 2D dorsal palm chirality (invariant to 180-degree in-plane rotation).
+
+    `cross_2d = (INDEX_MCP - PINKY_MCP)_x * (MIDDLE_MCP - WRIST)_y
+              - (INDEX_MCP - PINKY_MCP)_y * (MIDDLE_MCP - WRIST)_x`
+    For unmirrored palm-down views: `< 0` -> Left (`slot 0`), `> 0` -> Right (`slot 1`).
+    """
+    v_x = hand_iso[INDEX_MCP, :2] - hand_iso[PINKY_MCP, :2]
+    v_y = hand_iso[MIDDLE_MCP, :2] - hand_iso[WRIST, :2]
+    cross = float(v_x[0] * v_y[1] - v_x[1] * v_y[0])
+    return -cross if mirrored else cross
 
 
-def _palm_basis_from_hand(hand_iso: np.ndarray, hand_slot: int) -> tuple[np.ndarray, float] | None:
-    """Compute instantaneous orthonormal palm basis (3, 3) rows [e_x, e_y, e_z] and scale_h."""
+def _palm_basis_from_hand(hand_iso: np.ndarray, hand_slot: int) -> tuple[np.ndarray, float]:
+    """Compute orthonormal palm basis `(3, 3)` rows `(e_x, e_y, e_z)` and palm width.
+
+    - `e_x`: medial (PINKY_MCP -> INDEX_MCP) on both hands.
+    - `e_y`: distal (WRIST -> MIDDLE_MCP projected orthogonal to `e_x`), so
+      `dot(e_y, MIDDLE_MCP - WRIST) > 0` on **both** Left (`slot 0`) and Right (`slot 1`).
+    - `e_z`: palmar normal (into the typing surface) on both hands.
+    """
     vec_x = hand_iso[INDEX_MCP] - hand_iso[PINKY_MCP]
-    scale_h = float(np.linalg.norm(vec_x))
-    if not np.isfinite(scale_h) or scale_h < 1e-6:
-        return None
-    e_x = vec_x / scale_h
+    scale = float(np.linalg.norm(vec_x))
+    if scale < _EPS:
+        return np.eye(3, dtype=np.float32), 1e-3
+
+    e_x = vec_x / scale
     vec_y = hand_iso[MIDDLE_MCP] - hand_iso[WRIST]
-    if not np.all(np.isfinite(vec_y)) or np.linalg.norm(vec_y) < 1e-6:
-        return None
-    # Make e_z consistent across Left/Right hands (flip for Left vs Right dorsal normal)
-    raw_z = np.cross(e_x, vec_y)
+    y_orth = vec_y - float(np.dot(vec_y, e_x)) * e_x
+    norm_y = float(np.linalg.norm(y_orth))
+    if norm_y < _EPS:
+        fallback = np.array([0.0, 1.0, 0.0], dtype=np.float32)
+        if abs(float(np.dot(fallback, e_x))) > 0.9:
+            fallback = np.array([1.0, 0.0, 0.0], dtype=np.float32)
+        y_orth = fallback - float(np.dot(fallback, e_x)) * e_x
+        norm_y = float(np.linalg.norm(y_orth))
+    e_y = y_orth / max(norm_y, _EPS)
+
+    raw_z = np.cross(e_x, e_y)
     if hand_slot == 0:
         raw_z = -raw_z
-    z_norm = float(np.linalg.norm(raw_z))
-    if not np.isfinite(z_norm) or z_norm < 1e-6:
-        return None
-    e_z = raw_z / z_norm
-    e_y = np.cross(e_z, e_x)
-    y_norm = float(np.linalg.norm(e_y))
-    if not np.isfinite(y_norm) or y_norm < 1e-6:
-        return None
-    e_y = e_y / y_norm
-    basis = np.stack([e_x, e_y, e_z], axis=0)
-    return basis, scale_h
+    norm_z = float(np.linalg.norm(raw_z))
+    e_z = np.array([0.0, 0.0, 1.0], dtype=np.float32) if norm_z < _EPS else raw_z / norm_z
+
+    basis = np.stack([e_x, e_y, e_z], axis=0).astype(np.float32)
+    return basis, scale
 
 
-def _orthonormalize_basis(basis: np.ndarray) -> np.ndarray | None:
-    """Re-orthonormalize an EMA-blended basis matrix with rows [e_x, e_y, e_z]."""
-    e_x = basis[0]
+def _orthonormalize_basis(basis: np.ndarray) -> np.ndarray:
+    """Re-orthonormalize an EMA-smoothed `(3, 3)` row basis preserving axis directions."""
+    e_x = basis[0].astype(np.float32)
     nx = float(np.linalg.norm(e_x))
-    if not np.isfinite(nx) or nx < 1e-6:
-        return None
+    if nx < _EPS:
+        return np.eye(3, dtype=np.float32)
     e_x = e_x / nx
-    e_z = np.cross(e_x, basis[1])
+
+    y_ref = basis[1].astype(np.float32)
+    y_orth = y_ref - float(np.dot(y_ref, e_x)) * e_x
+    ny = float(np.linalg.norm(y_orth))
+    if ny < _EPS:
+        fallback = np.array([0.0, 1.0, 0.0], dtype=np.float32)
+        if abs(float(np.dot(fallback, e_x))) > 0.9:
+            fallback = np.array([1.0, 0.0, 0.0], dtype=np.float32)
+        y_orth = fallback - float(np.dot(fallback, e_x)) * e_x
+        ny = float(np.linalg.norm(y_orth))
+    e_y = y_orth / max(ny, _EPS)
+    if float(np.dot(e_y, y_ref)) < 0.0:
+        e_y = -e_y
+
+    e_z = np.cross(e_x, e_y).astype(np.float32)
     nz = float(np.linalg.norm(e_z))
-    if not np.isfinite(nz) or nz < 1e-6:
-        return None
-    e_z = e_z / nz
-    # Preserve sign alignment with previous e_z
+    e_z = np.array([0.0, 0.0, 1.0], dtype=np.float32) if nz < _EPS else e_z / nz
     if float(np.dot(e_z, basis[2])) < 0.0:
         e_z = -e_z
-    e_y = np.cross(e_z, e_x)
-    ny = float(np.linalg.norm(e_y))
-    if not np.isfinite(ny) or ny < 1e-6:
-        return None
-    e_y = e_y / ny
-    return np.stack([e_x, e_y, e_z], axis=0)
+
+    return np.stack([e_x, e_y, e_z], axis=0).astype(np.float32)
 
 
-def _bend_cosines(pts_local: np.ndarray, valid_mask: np.ndarray) -> np.ndarray:
-    """Compute cosines of the 15 digit bend angles."""
-    a = pts_local[_ANGLE_TRIPLETS[:, 0]]
-    b = pts_local[_ANGLE_TRIPLETS[:, 1]]
-    c = pts_local[_ANGLE_TRIPLETS[:, 2]]
-    v1 = b - a
-    v2 = c - b
-    n1 = np.linalg.norm(v1, axis=-1)
-    n2 = np.linalg.norm(v2, axis=-1)
-    denom = n1 * n2
-    cos = np.zeros(15, dtype=np.float64)
-    ok = (
-        valid_mask[_ANGLE_TRIPLETS[:, 0]]
-        & valid_mask[_ANGLE_TRIPLETS[:, 1]]
-        & valid_mask[_ANGLE_TRIPLETS[:, 2]]
-        & (denom > 1e-8)
-    )
-    if np.any(ok):
-        cos[ok] = np.clip(np.sum(v1[ok] * v2[ok], axis=-1) / denom[ok], -1.0, 1.0)
-    return cos
+def _digit_bend_cosines(pts_local: np.ndarray) -> np.ndarray:
+    """Compute cosine of 15 digit joint bend angles from `(21, 3)` joint positions."""
+    out = np.zeros(len(DIGIT_BEND_TRIPLES), dtype=np.float32)
+    for i, (a, b, c) in enumerate(DIGIT_BEND_TRIPLES):
+        u = pts_local[a] - pts_local[b]
+        v = pts_local[c] - pts_local[b]
+        nu = float(np.linalg.norm(u))
+        nv = float(np.linalg.norm(v))
+        if nu > _EPS and nv > _EPS:
+            out[i] = float(np.clip(np.dot(u, v) / (nu * nv), -1.0, 1.0))
+    return out
 
 
 class PalmInvariantMotionFeatures:
-    """Stateful causal palm-invariant motion feature extractor (459 floats/frame).
+    """Strictly causal streaming extractor producing unit-scaled 495-dim features per frame.
 
-    Calling `step()` frame-by-frame produces bit-identical (within float32 tolerance)
-    output to `extract()` on the full sequence.
+    `step(landmarks_frame, present_frame)` and `extract(landmarks, present)` produce
+    identical float32 outputs.
     """
 
     def __init__(
         self,
-        aspect_ratio: float = DEFAULT_ASPECT_RATIO,
-        fps: float = DEFAULT_FPS,
-        ema_alpha: float = DEFAULT_EMA_ALPHA,
+        *,
+        aspect_ratio: float = 16.0 / 9.0,
+        fps: float = 60.0,
+        ema_alpha: float = 0.35,
+        z_ema_alpha: float = 0.45,
+        home_alpha: float = 0.012,
         mirrored: bool = False,
     ) -> None:
         self.aspect_ratio = float(aspect_ratio)
         self.fps = float(fps)
         self.dt = 1.0 / self.fps
         self.ema_alpha = float(ema_alpha)
+        self.z_ema_alpha = float(z_ema_alpha)
+        self.home_alpha = float(home_alpha)
         self.mirrored = bool(mirrored)
         self.reset()
 
     def reset(self) -> None:
-        """Reset all causal streaming state."""
+        """Clear all causal streaming state."""
         self._ema_basis: list[np.ndarray | None] = [None, None]
         self._ema_scale: list[float | None] = [None, None]
-        self._prev_wrist_iso: list[np.ndarray | None] = [None, None]
+        self._ema_local_z: list[np.ndarray | None] = [None, None]
+        self._ema_wrist_home: list[np.ndarray | None] = [None, None]
+        self._prev_wrist: list[np.ndarray | None] = [None, None]
         self._prev_local_pos: list[np.ndarray | None] = [None, None]
-        self._prev_local_vel: list[np.ndarray | None] = [None, None]
-        self._prev_joint_valid: list[np.ndarray | None] = [None, None]
+        self._prev2_local_pos: list[np.ndarray | None] = [None, None]
+        self._prev_bends: list[np.ndarray | None] = [None, None]
 
-    def _assign_hands(
+    def _assign_slots(
         self,
-        iso_pts: np.ndarray,
+        hands_iso: np.ndarray,
         present: np.ndarray,
-    ) -> tuple[np.ndarray | None, np.ndarray | None, np.ndarray, np.ndarray]:
-        """Assign raw detections to anatomical Left (0) and Right (1) slots."""
-        candidates: list[tuple[int, np.ndarray, np.ndarray, float | None]] = []
-        for idx in range(iso_pts.shape[0]):
-            if not bool(present[idx]):
-                continue
-            hand = iso_pts[idx]
-            jvalid = np.isfinite(hand).all(axis=-1)
-            if not jvalid.any():
-                continue
-            chir: float | None = None
-            if jvalid[WRIST] and jvalid[INDEX_MCP] and jvalid[MIDDLE_MCP] and jvalid[PINKY_MCP]:
-                c = _dorsal_chirality(hand)
-                if abs(c) > 1e-8:
-                    chir = -c if self.mirrored else c
-            candidates.append((idx, hand, jvalid, chir))
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """Map detected hands into anatomical slots `[Left=0, Right=1]` via dorsal chirality."""
+        assigned_iso = np.zeros((2, 21, 3), dtype=np.float32)
+        assigned_valid = np.zeros(2, dtype=bool)
 
-        assigned: list[tuple[np.ndarray, np.ndarray] | None] = [None, None]
-        if not candidates:
-            return None, None, np.zeros(21, dtype=bool), np.zeros(21, dtype=bool)
+        valid_idxs = [i for i in range(min(2, hands_iso.shape[0])) if bool(present[i])]
+        if not valid_idxs:
+            return assigned_iso, assigned_valid
 
-        if len(candidates) == 1:
-            _, hand, jvalid, chir = candidates[0]
-            if chir is not None:
-                slot = 0 if chir < 0.0 else 1
-            elif jvalid[WRIST] and (
-                self._prev_wrist_iso[0] is not None or self._prev_wrist_iso[1] is not None
-            ):
-                d0 = (
-                    float(np.linalg.norm(hand[WRIST] - self._prev_wrist_iso[0]))
-                    if self._prev_wrist_iso[0] is not None
-                    else float("inf")
-                )
-                d1 = (
-                    float(np.linalg.norm(hand[WRIST] - self._prev_wrist_iso[1]))
-                    if self._prev_wrist_iso[1] is not None
-                    else float("inf")
-                )
+        if len(valid_idxs) == 1:
+            idx = valid_idxs[0]
+            h = hands_iso[idx]
+            if not np.all(np.isfinite(h)):
+                return assigned_iso, assigned_valid
+            c = dorsal_palm_chirality(h, mirrored=self.mirrored)
+            if abs(c) > 1e-6:
+                slot = 0 if c < 0.0 else 1
+            elif self._prev_wrist[0] is not None and self._prev_wrist[1] is None:
+                slot = 0
+            elif self._prev_wrist[1] is not None and self._prev_wrist[0] is None:
+                slot = 1
+            elif self._prev_wrist[0] is not None and self._prev_wrist[1] is not None:
+                d0 = float(np.linalg.norm(h[WRIST, :2] - self._prev_wrist[0][:2]))
+                d1 = float(np.linalg.norm(h[WRIST, :2] - self._prev_wrist[1][:2]))
                 slot = 0 if d0 <= d1 else 1
             else:
-                slot = 0
-            assigned[slot] = (hand, jvalid)
-        else:
-            # Two hands: prefer chirality assignment; break ties with wrist continuity.
-            c0, c1 = candidates[0], candidates[1]
-            s0 = (0 if c0[3] < 0.0 else 1) if c0[3] is not None else None
-            s1 = (0 if c1[3] < 0.0 else 1) if c1[3] is not None else None
+                slot = 0 if h[WRIST, 0] < 0.5 else 1
+            assigned_iso[slot] = h
+            assigned_valid[slot] = True
+            return assigned_iso, assigned_valid
 
-            if s0 is not None and s1 is not None and s0 != s1:
-                assigned[s0] = (c0[1], c0[2])
-                assigned[s1] = (c1[1], c1[2])
+        # Two hands present: prefer opposite chirality, else continuity / x-order tie-break
+        h0, h1 = hands_iso[valid_idxs[0]], hands_iso[valid_idxs[1]]
+        f0, f1 = bool(np.all(np.isfinite(h0))), bool(np.all(np.isfinite(h1)))
+        if not f0 and not f1:
+            return assigned_iso, assigned_valid
+        if f0 and not f1:
+            return self._assign_slots(h0[None, ...], np.array([True]))
+        if f1 and not f0:
+            return self._assign_slots(h1[None, ...], np.array([True]))
+
+        c0 = dorsal_palm_chirality(h0, mirrored=self.mirrored)
+        c1 = dorsal_palm_chirality(h1, mirrored=self.mirrored)
+
+        if c0 < 0.0 and c1 > 0.0:
+            left_h, right_h = h0, h1
+        elif c1 < 0.0 and c0 > 0.0:
+            left_h, right_h = h1, h0
+        elif self._prev_wrist[0] is not None and self._prev_wrist[1] is not None:
+            # Minimize total 2D wrist displacement from previous frame
+            cost_keep = float(
+                np.linalg.norm(h0[WRIST, :2] - self._prev_wrist[0][:2])
+                + np.linalg.norm(h1[WRIST, :2] - self._prev_wrist[1][:2])
+            )
+            cost_swap = float(
+                np.linalg.norm(h1[WRIST, :2] - self._prev_wrist[0][:2])
+                + np.linalg.norm(h0[WRIST, :2] - self._prev_wrist[1][:2])
+            )
+            if cost_keep <= cost_swap:
+                left_h, right_h = h0, h1
             else:
-                # Continuity tie-breaker
-                cost_straight = 0.0
-                cost_swap = 0.0
-                if self._prev_wrist_iso[0] is not None and c0[2][WRIST] and c1[2][WRIST]:
-                    cost_straight += float(np.linalg.norm(c0[1][WRIST] - self._prev_wrist_iso[0]))
-                    cost_swap += float(np.linalg.norm(c1[1][WRIST] - self._prev_wrist_iso[0]))
-                if self._prev_wrist_iso[1] is not None and c0[2][WRIST] and c1[2][WRIST]:
-                    cost_straight += float(np.linalg.norm(c1[1][WRIST] - self._prev_wrist_iso[1]))
-                    cost_swap += float(np.linalg.norm(c0[1][WRIST] - self._prev_wrist_iso[1]))
-                if cost_straight == 0.0 and cost_swap == 0.0:
-                    # Fallback: chirality of whichever is available, else slot 0, 1
-                    if s0 == 1 or s1 == 0:
-                        assigned[0] = (c1[1], c1[2])
-                        assigned[1] = (c0[1], c0[2])
-                    else:
-                        assigned[0] = (c0[1], c0[2])
-                        assigned[1] = (c1[1], c1[2])
-                elif cost_straight <= cost_swap:
-                    assigned[0] = (c0[1], c0[2])
-                    assigned[1] = (c1[1], c1[2])
-                else:
-                    assigned[0] = (c1[1], c1[2])
-                    assigned[1] = (c0[1], c0[2])
+                left_h, right_h = h1, h0
+        elif abs(c0 - c1) > 1e-6:
+            if c0 < c1:
+                left_h, right_h = h0, h1
+            else:
+                left_h, right_h = h1, h0
+        else:
+            if h0[WRIST, 0] <= h1[WRIST, 0]:
+                left_h, right_h = h0, h1
+            else:
+                left_h, right_h = h1, h0
 
-        h0 = assigned[0][0] if assigned[0] is not None else None
-        h1 = assigned[1][0] if assigned[1] is not None else None
-        v0 = assigned[0][1] if assigned[0] is not None else np.zeros(21, dtype=bool)
-        v1 = assigned[1][1] if assigned[1] is not None else np.zeros(21, dtype=bool)
-        return h0, h1, v0, v1
+        assigned_iso[0] = left_h
+        assigned_iso[1] = right_h
+        assigned_valid[0] = True
+        assigned_valid[1] = True
+        return assigned_iso, assigned_valid
 
     def step(self, landmarks_frame: np.ndarray, present_frame: np.ndarray) -> np.ndarray:
-        """Extract 459 causal features for a single frame `(2, 21, 3)` + `(2,)`."""
-        iso = _to_isotropic(landmarks_frame, self.aspect_ratio)
+        """Extract one causal 495-dim unit-scaled feature vector from `(2, 21, 3)` and `(2,)`."""
+        hands_iso = to_isotropic(landmarks_frame, self.aspect_ratio)
         present = np.asarray(present_frame, dtype=bool)
-        h0, h1, v0, v1 = self._assign_hands(iso, present)
-        hands = (h0, h1)
-        valids = (v0, v1)
+        assigned_iso, assigned_valid = self._assign_slots(hands_iso, present)
 
-        out = np.zeros(FEATURE_DIM, dtype=np.float32)
-        active_bases: list[np.ndarray | None] = [None, None]
-        active_wrists: list[np.ndarray | None] = [None, None]
-        active_scales: list[float | None] = [None, None]
+        feat = np.zeros(FEATURE_DIM, dtype=np.float32)
+        bases: list[np.ndarray | None] = [None, None]
+        scales: list[float] = [0.0, 0.0]
+        wrists: list[np.ndarray | None] = [None, None]
+
+        dt = self.dt
+        v1_scale = dt * 8.0
+        v2_scale = 2.0 * dt * 8.0
 
         for h in range(2):
             offset = h * PER_HAND_DIM
-            hand = hands[h]
-            jvalid = valids[h]
-            if hand is None or not jvalid[WRIST]:
-                # Reset prev vel/pos so next arrival has no velocity spike.
+            if not assigned_valid[h]:
+                # Reset derivative & smoothing state on dropout so re-appearance has no spike
+                self._ema_local_z[h] = None
+                self._prev_wrist[h] = None
                 self._prev_local_pos[h] = None
-                self._prev_local_vel[h] = None
-                self._prev_joint_valid[h] = None
-                self._prev_wrist_iso[h] = None
+                self._prev2_local_pos[h] = None
+                self._prev_bends[h] = None
                 continue
 
-            # Update EMA palm basis & palm width when MCP anchors are valid
-            if jvalid[INDEX_MCP] and jvalid[MIDDLE_MCP] and jvalid[PINKY_MCP]:
-                res = _palm_basis_from_hand(hand, h)
-                if res is not None:
-                    inst_basis, inst_scale = res
-                    if self._ema_basis[h] is None:
-                        self._ema_basis[h] = inst_basis
-                        self._ema_scale[h] = inst_scale
-                    else:
-                        alpha = self.ema_alpha
-                        blended = (1.0 - alpha) * self._ema_basis[h] + alpha * inst_basis
-                        ortho = _orthonormalize_basis(blended)
-                        self._ema_basis[h] = ortho if ortho is not None else inst_basis
-                        self._ema_scale[h] = (1.0 - alpha) * float(
-                            self._ema_scale[h]
-                        ) + alpha * inst_scale
+            hand = assigned_iso[h]
+            raw_basis, raw_scale = _palm_basis_from_hand(hand, h)
 
-            basis = self._ema_basis[h]
-            scale_h = self._ema_scale[h]
-            if basis is None or scale_h is None or scale_h < 1e-6:
-                continue
+            if self._ema_basis[h] is None or self._ema_scale[h] is None:
+                basis = raw_basis
+                scale = raw_scale
+            else:
+                a = self.ema_alpha
+                blended = (1.0 - a) * self._ema_basis[h] + a * raw_basis
+                basis = _orthonormalize_basis(blended)
+                scale = float((1.0 - a) * self._ema_scale[h] + a * raw_scale)
 
-            active_bases[h] = basis
-            active_wrists[h] = hand[WRIST]
-            active_scales[h] = scale_h
+            scale = max(scale, 1e-3)
+            self._ema_basis[h] = basis
+            self._ema_scale[h] = scale
+            bases[h] = basis
+            scales[h] = scale
 
-            # Palm-local positions: (21, 3)
-            pts_local = np.zeros((21, 3), dtype=np.float64)
-            centered = hand[jvalid] - hand[WRIST]
-            pts_local[jvalid] = (centered @ basis.T) / scale_h
+            wrist = hand[WRIST]
+            wrists[h] = wrist
 
-            # Causal velocities and accelerations (palm-width / s and palm-width / s²)
-            vel = np.zeros((21, 3), dtype=np.float64)
-            acc = np.zeros((21, 3), dtype=np.float64)
-            if self._prev_local_pos[h] is not None and self._prev_joint_valid[h] is not None:
-                both = jvalid & self._prev_joint_valid[h]
-                vel[both] = (pts_local[both] - self._prev_local_pos[h][both]) / self.dt
-                vel = np.clip(vel, -30.0, 30.0)
-                if self._prev_local_vel[h] is not None:
-                    acc[both] = (vel[both] - self._prev_local_vel[h][both]) / self.dt
-                    acc = np.clip(acc, -300.0, 300.0)
+            # Transform joints to palm-local frame scaled by palm width
+            pts_local = ((hand - wrist[None, :]) @ basis.T) / scale
+            pts_local = pts_local.astype(np.float32)
 
-            # Palm-local wrist translation velocity (palm-width / s), clamped to [-15, 15]
-            wrist_vel = np.zeros(3, dtype=np.float64)
-            if self._prev_wrist_iso[h] is not None:
-                dw = hand[WRIST] - self._prev_wrist_iso[h]
-                wrist_vel = np.clip((dw @ basis.T) / (scale_h * self.dt), -15.0, 15.0)
+            # Causal depth denoising before computing derivatives
+            if self._ema_local_z[h] is None:
+                z_smooth = pts_local[:, 2].copy()
+            else:
+                za = self.z_ema_alpha
+                z_smooth = ((1.0 - za) * self._ema_local_z[h] + za * pts_local[:, 2]).astype(
+                    np.float32
+                )
+            self._ema_local_z[h] = z_smooth
+            pts_local[:, 2] = z_smooth
 
-            # 15 digit bend cosines
-            bends = _bend_cosines(pts_local, jvalid)
+            # 1-step and 2-step smoothed causal velocities (unit-scaled)
+            if self._prev_local_pos[h] is None:
+                vel1 = np.zeros_like(pts_local)
+                vel2 = np.zeros_like(pts_local)
+            else:
+                vel1 = (pts_local - self._prev_local_pos[h]) / v1_scale
+                if self._prev2_local_pos[h] is None:
+                    vel2 = vel1.copy()
+                else:
+                    vel2 = (pts_local - self._prev2_local_pos[h]) / v2_scale
 
-            # Pack 228 floats
-            out[offset : offset + 63] = pts_local.reshape(-1)
-            out[offset + 63 : offset + 126] = vel.reshape(-1)
-            out[offset + 126 : offset + 189] = acc.reshape(-1)
-            out[offset + 189 : offset + 192] = wrist_vel
-            out[offset + 192 : offset + 207] = bends
-            out[offset + 207 : offset + 228] = jvalid.astype(np.float32)
+            # Causal palm-local wrist translation velocity (palm-width / s, scaled by 4.0)
+            if self._prev_wrist[h] is None:
+                wrist_vel = np.zeros(3, dtype=np.float32)
+            else:
+                wrist_vel = (((wrist - self._prev_wrist[h]) @ basis.T) / (scale * dt)) / 4.0
 
-            self._prev_local_pos[h] = pts_local
-            self._prev_local_vel[h] = vel
-            self._prev_joint_valid[h] = jvalid
-            self._prev_wrist_iso[h] = hand[WRIST].copy()
+            # Slow causal wrist anchor for calibration-free excursion (zero on frame 0)
+            if self._ema_wrist_home[h] is None:
+                self._ema_wrist_home[h] = wrist.copy()
+            else:
+                ha = self.home_alpha
+                self._ema_wrist_home[h] = (
+                    (1.0 - ha) * self._ema_wrist_home[h] + ha * wrist
+                ).astype(np.float32)
+            wrist_disp = (((wrist - self._ema_wrist_home[h]) @ basis.T) / scale) / 1.5
 
-        # Inter-hand wrist vector (3,) in mean palm basis when both hands are valid
+            bends = _digit_bend_cosines(pts_local)
+            if self._prev_bends[h] is None:
+                bend_vel = np.zeros_like(bends)
+            else:
+                bend_vel = (bends - self._prev_bends[h]) / v1_scale
+
+            jvalid = np.ones(21, dtype=np.float32)
+
+            # Update causal state
+            self._prev_wrist[h] = wrist.copy()
+            self._prev2_local_pos[h] = (
+                self._prev_local_pos[h].copy()
+                if self._prev_local_pos[h] is not None
+                else pts_local.copy()
+            )
+            self._prev_local_pos[h] = pts_local.copy()
+            self._prev_bends[h] = bends.copy()
+
+            # Pack 246 unit-scaled O(1) features
+            pos_scaled = np.clip(pts_local / 1.8, -_FEAT_CLAMP, _FEAT_CLAMP).reshape(-1)
+            vel1_scaled = np.clip(vel1, -_FEAT_CLAMP, _FEAT_CLAMP).reshape(-1)
+            vel2_scaled = np.clip(vel2, -_FEAT_CLAMP, _FEAT_CLAMP).reshape(-1)
+            wvel_scaled = np.clip(wrist_vel, -_FEAT_CLAMP, _FEAT_CLAMP).astype(np.float32)
+            wdisp_scaled = np.clip(wrist_disp, -_FEAT_CLAMP, _FEAT_CLAMP).astype(np.float32)
+            bvel_scaled = np.clip(bend_vel, -_FEAT_CLAMP, _FEAT_CLAMP).astype(np.float32)
+
+            cursor = offset
+            feat[cursor : cursor + 63] = pos_scaled
+            cursor += 63
+            feat[cursor : cursor + 63] = vel1_scaled
+            cursor += 63
+            feat[cursor : cursor + 63] = vel2_scaled
+            cursor += 63
+            feat[cursor : cursor + 3] = wvel_scaled
+            cursor += 3
+            feat[cursor : cursor + 3] = wdisp_scaled
+            cursor += 3
+            feat[cursor : cursor + 15] = bends
+            cursor += 15
+            feat[cursor : cursor + 15] = bvel_scaled
+            cursor += 15
+            feat[cursor : cursor + 21] = jvalid
+
+        # Inter-hand wrist vector in mean palm basis when both hands are valid.
+        # Construct mean_basis from summed distal axes (e_y) and summed palmar normals (e_z)
+        # so opposite Left/Right medial axes (e_x) never cancel to ~0.
         if (
-            active_bases[0] is not None
-            and active_bases[1] is not None
-            and active_wrists[0] is not None
-            and active_wrists[1] is not None
-            and active_scales[0] is not None
-            and active_scales[1] is not None
+            wrists[0] is not None
+            and wrists[1] is not None
+            and bases[0] is not None
+            and bases[1] is not None
         ):
-            mean_basis = _orthonormalize_basis(0.5 * (active_bases[0] + active_bases[1]))
-            if mean_basis is None:
-                mean_basis = active_bases[0]
-            mean_scale = 0.5 * (active_scales[0] + active_scales[1])
-            dw_lr = active_wrists[1] - active_wrists[0]
-            out[456:459] = np.clip((dw_lr @ mean_basis.T) / mean_scale, -20.0, 20.0)
+            y_sum = bases[0][1] + bases[1][1]
+            ny = float(np.linalg.norm(y_sum))
+            ey = bases[0][1].copy() if ny < _EPS else (y_sum / ny)
+            z_sum = bases[0][2] + bases[1][2]
+            z_orth = z_sum - float(np.dot(z_sum, ey)) * ey
+            nz = float(np.linalg.norm(z_orth))
+            if nz < _EPS:
+                ez = np.cross(bases[0][0], ey).astype(np.float32)
+                nez = float(np.linalg.norm(ez))
+                ez = np.array([0.0, 0.0, 1.0], dtype=np.float32) if nez < _EPS else (ez / nez)
+            else:
+                ez = z_orth / nz
+            ex = np.cross(ey, ez).astype(np.float32)
+            nex = float(np.linalg.norm(ex))
+            ex = np.array([1.0, 0.0, 0.0], dtype=np.float32) if nex < _EPS else (ex / nex)
+            mean_basis = np.stack([ex, ey, ez], axis=0).astype(np.float32)
+            mean_scale = max(0.5 * (scales[0] + scales[1]), 1e-3)
+            inter = ((wrists[1] - wrists[0]) @ mean_basis.T) / (mean_scale * 4.0)
+            feat[2 * PER_HAND_DIM :] = np.clip(inter, -_FEAT_CLAMP, _FEAT_CLAMP).astype(np.float32)
 
-        return out
+        return feat
 
-    def extract(self, landmarks: np.ndarray, hand_present: np.ndarray) -> np.ndarray:
-        """Extract causal features for a full sequence `(T, 2, 21, 3)` + `(T, 2)`."""
+    def extract(self, landmarks: np.ndarray, present: np.ndarray) -> np.ndarray:
+        """Batch-extract causal features `(T, 495)` from `(T, 2, 21, 3)` and `(T, 2)`."""
         self.reset()
-        t_len = landmarks.shape[0]
-        feats = np.empty((t_len, FEATURE_DIM), dtype=np.float32)
+        t_len = int(landmarks.shape[0])
+        out = np.zeros((t_len, FEATURE_DIM), dtype=np.float32)
         for t in range(t_len):
-            feats[t] = self.step(landmarks[t], hand_present[t])
-        return feats
+            out[t] = self.step(landmarks[t], present[t])
+        return out
 
 
 def extract_motion_features(
     landmarks: np.ndarray,
-    hand_present: np.ndarray,
-    aspect_ratio: float = DEFAULT_ASPECT_RATIO,
-    fps: float = DEFAULT_FPS,
-    ema_alpha: float = DEFAULT_EMA_ALPHA,
+    present: np.ndarray,
+    *,
+    aspect_ratio: float = 16.0 / 9.0,
+    fps: float = 60.0,
     mirrored: bool = False,
 ) -> np.ndarray:
-    """Stateless convenience wrapper for batch extraction `(T, 459)`."""
+    """Convenience helper to extract causal `(T, 495)` features from an episode."""
     extractor = PalmInvariantMotionFeatures(
         aspect_ratio=aspect_ratio,
         fps=fps,
-        ema_alpha=ema_alpha,
         mirrored=mirrored,
     )
-    return extractor.extract(landmarks, hand_present)
+    return extractor.extract(landmarks, present)

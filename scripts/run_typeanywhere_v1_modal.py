@@ -164,80 +164,27 @@ def _build_lm_pairs(
     return pairs, stats
 
 
-def _simulate_style_priors(
-    target: str,
-    style_idx: int,
-    rng: Any,
-    key_dropout_prob: float = 0.35,
-) -> tuple[Any, Any, Any]:
-    """Map target string to noisy (finger_probs, log_key_probs, target_ids) for a typing style."""
-    import numpy as np
+def _make_warmup_cosine_scheduler(
+    optimizer: Any,
+    warmup_steps: int,
+    total_steps: int,
+    min_lr_ratio: float = 0.05,
+) -> Any:
+    import torch
 
-    from research.sim_v1.keyboard import VirtualKeyboard, char_to_token, neighboring_keys
-    from research.sim_v1.persona import STYLE_BUCKETS, plan_keystrokes, sample_persona
-    from research.typeanywhere_v1.contextual_decoder import UNIFORM_LOG_KEY_PROB
-    from research.typeanywhere_v1.dataset import (
-        NUM_FINGERS,
-        NUM_PRINTABLE_CLASSES,
-        TOKEN_TO_PRINTABLE_IDX,
-    )
+    warmup = max(int(warmup_steps), 0)
+    total = max(int(total_steps), 1)
 
-    m_len = len(target)
-    style = STYLE_BUCKETS[style_idx % len(STYLE_BUCKETS)]
-    # Fast per-character finger assignment from QWERTY column using persona home mapping
-    # Full TypingPersona planner used deterministically for realistic finger distributions.
-    persona_rng = np.random.default_rng(int(rng.integers(0, 2**31 - 1)))
-    try:
-        persona = sample_persona(
-            f"lm_{style_idx}_{int(rng.integers(0, 9999))}",
-            persona_rng,
-            style_bucket=style,
-        )
-        # Disable typo insertion so target length stays 1:1 with taps
-        object.__setattr__(persona, "typo_prob", 0.0)
-        kb = VirtualKeyboard(persona.keyboard_transform)
-        plan = plan_keystrokes(persona, kb, target, persona_rng)
-        fingers = [k.finger_id for k in plan[:m_len]]
-        if len(fingers) < m_len:
-            fingers.extend([3] * (m_len - len(fingers)))
-    except Exception:
-        fingers = [int(rng.integers(0, NUM_FINGERS)) for _ in range(m_len)]
+    def lr_lambda(step: int) -> float:
+        if warmup > 0 and step < warmup:
+            return float(step + 1) / float(warmup)
+        if total <= warmup:
+            return 1.0
+        prog = float(step - warmup) / float(total - warmup)
+        prog = min(max(prog, 0.0), 1.0)
+        return min_lr_ratio + 0.5 * (1.0 - min_lr_ratio) * (1.0 + math.cos(math.pi * prog))
 
-    fp = np.zeros((m_len, NUM_FINGERS), dtype=np.float32)
-    lkp = np.full((m_len, NUM_PRINTABLE_CLASSES), UNIFORM_LOG_KEY_PROB, dtype=np.float32)
-    y = np.zeros(m_len, dtype=np.int64)
-
-    drop_keys = float(rng.random()) < key_dropout_prob
-    for k, ch in enumerate(target):
-        tok = char_to_token(ch)
-        y_idx = TOKEN_TO_PRINTABLE_IDX[tok]
-        y[k] = y_idx
-
-        fid = fingers[k]
-        # Realistic noisy finger distribution (occasionally confuse adjacent finger)
-        p_correct = float(rng.uniform(0.72, 0.96))
-        fp[k, :] = (1.0 - p_correct) / max(NUM_FINGERS - 1, 1)
-        fp[k, fid] = p_correct
-        if float(rng.random()) < 0.10:
-            adj = min(max(fid + int(rng.choice([-1, 1])), 0), NUM_FINGERS - 1)
-            fp[k, fid] *= 0.55
-            fp[k, adj] += p_correct * 0.45
-        fp[k] /= fp[k].sum()
-
-        if not drop_keys:
-            kp = np.full(NUM_PRINTABLE_CLASSES, 0.002, dtype=np.float32)
-            # With prob ~0.78 peak at true key, else neighboring key
-            if float(rng.random()) < 0.78:
-                kp[y_idx] = float(rng.uniform(0.45, 0.92))
-            else:
-                nb = neighboring_keys(tok, rng)
-                nb_idx = TOKEN_TO_PRINTABLE_IDX.get(nb, y_idx)
-                kp[nb_idx] = float(rng.uniform(0.35, 0.75))
-                kp[y_idx] = float(rng.uniform(0.15, 0.35))
-            kp /= kp.sum()
-            lkp[k] = np.log(np.clip(kp, 1e-6, 1.0))
-
-    return fp, lkp, y
+    return torch.optim.lr_scheduler.LambdaLR(optimizer, lr_lambda)
 
 
 @app.function(
@@ -252,7 +199,7 @@ def train_and_eval_remote(
     seed: int = 20261221,
     skip_stage1: bool = False,
 ) -> dict[str, Any]:
-    """Train Stage 1 + Stage 2, evaluate on val and blind test, save checkpoints."""
+    """Train Stage 1 + Phase 2A + Phase 2B, calibrate on val, eval on blind test."""
     import sys
 
     import numpy as np
@@ -263,23 +210,35 @@ def train_and_eval_remote(
     sys.path.insert(0, "/app")
     _link_reference_dir()
 
-    from research.sim_v1.persona import STYLE_BUCKETS
     from research.typeanywhere_v1.contextual_decoder import (
         DEFAULT_BERT_NAME,
         MotionBertForTyping,
-        build_prefix_ids,
+        Stage1PosteriorDataset,
+        TypingLMDataset,
+        collate_typing_lm_batch,
         load_bert_tokenizer,
     )
     from research.typeanywhere_v1.corpus import VAL_PHRASES
     from research.typeanywhere_v1.dataset import (
-        MotionTypingDataset,
+        PRINTABLE_TOKENS,
+        TOKEN_TO_PRINTABLE_IDX,
+        PrecomputedMotionDataset,
         collate_motion_batch,
+        precompute_projected_views,
     )
-    from research.typeanywhere_v1.evaluate import evaluate_split
+    from research.typeanywhere_v1.evaluate import (
+        compute_cer,
+        detect_tap_peaks,
+        evaluate_split,
+        greedy_ctc_decode,
+        match_peaks_and_score,
+    )
+    from research.typeanywhere_v1.features import FEATURE_DIM
     from research.typeanywhere_v1.motion_model import (
         CausalMotionConformer,
         compute_multitask_loss,
     )
+    from research.typeanywhere_v1.pipeline import key_logits_to_printable_probs
 
     smoke = mode == "smoke"
     torch.manual_seed(seed)
@@ -292,57 +251,138 @@ def train_and_eval_remote(
     t_start = time.time()
 
     # ------------------------------------------------------------------
-    # Stage 1: CausalMotionConformer
+    # Stage 1: CausalMotionConformer (pre-extracted views in RAM)
     # ------------------------------------------------------------------
     s1_t0 = time.time()
-    train_ds = MotionTypingDataset(data_dir, "train", reproject=True, seed=seed)
-    val_ds = MotionTypingDataset(data_dir, "val", reproject=False, seed=seed)
+    n_views = 1 if smoke else 3
+    print(f"[Stage 1] Precomputing {n_views}x train views + 1x val views into RAM...", flush=True)
+    t_pre = time.time()
+    train_views = precompute_projected_views(
+        data_dir,
+        "train",
+        views_per_episode=n_views,
+        workers=4 if smoke else 16,
+        seed=seed,
+        reproject=True,
+    )
+    val_views = precompute_projected_views(
+        data_dir,
+        "val",
+        views_per_episode=1,
+        workers=2 if smoke else 8,
+        seed=seed + 7777,
+        reproject=False,
+    )
+    print(
+        f"[Stage 1] Precomputed {len(train_views)} train + {len(val_views)} val views "
+        f"in {time.time() - t_pre:.1f}s",
+        flush=True,
+    )
 
-    batch_size_s1 = 4 if smoke else 24
-    num_workers = 0 if smoke else 12
+    train_ds = PrecomputedMotionDataset(train_views, feat_noise_std=0.03)
+    val_ds = PrecomputedMotionDataset(val_views, feat_noise_std=0.0)
+
+    batch_size_s1 = 8 if smoke else 32
     train_loader = DataLoader(
         train_ds,
         batch_size=batch_size_s1,
         shuffle=True,
-        num_workers=num_workers,
+        num_workers=0,
         collate_fn=collate_motion_batch,
         pin_memory=True,
-        persistent_workers=num_workers > 0,
-        prefetch_factor=2 if num_workers > 0 else None,
     )
     val_loader = DataLoader(
         val_ds,
         batch_size=batch_size_s1,
         shuffle=False,
-        num_workers=0 if smoke else 4,
+        num_workers=0,
         collate_fn=collate_motion_batch,
         pin_memory=True,
-        persistent_workers=not smoke,
     )
 
     motion_model = CausalMotionConformer(
-        d_model=192,
-        n_layers=5,
-        n_heads=6,
+        input_dim=FEATURE_DIM,
+        d_model=224,
+        n_layers=6,
+        n_heads=7,
         attn_window=96,
-        conv_kernel=7,
+        conv_kernel=9,
         ffn_expansion=3,
         dropout=0.1,
     ).to(device)
     n_params_s1 = sum(p.numel() for p in motion_model.parameters())
 
-    s1_epochs = 2 if smoke else 12
+    s1_epochs = 2 if smoke else 50
     max_s1_steps = 15 if smoke else 10**9
-    opt_s1 = torch.optim.AdamW(motion_model.parameters(), lr=1.2e-3, weight_decay=1e-2)
+    opt_s1 = torch.optim.AdamW(motion_model.parameters(), lr=1e-3, weight_decay=1e-2)
     total_steps_s1 = min(max_s1_steps, s1_epochs * max(len(train_loader), 1))
-    sched_s1 = torch.optim.lr_scheduler.CosineAnnealingLR(
+    sched_s1 = _make_warmup_cosine_scheduler(
         opt_s1,
-        T_max=max(total_steps_s1, 1),
-        eta_min=5e-5,
+        warmup_steps=max(1, int(0.05 * total_steps_s1)),
+        total_steps=total_steps_s1,
     )
 
+    def _eval_stage1_val() -> tuple[float, float, float, float, float]:
+        """Return (val_loss, val_ctc_cer, best_f1, best_thr, finger_acc)."""
+        motion_model.eval()
+        loss_sum = 0.0
+        n_b = 0
+        with torch.no_grad():
+            for vb in val_loader:
+                bv = {k: v.to(device, non_blocking=True) for k, v in vb.items()}
+                with torch.amp.autocast(
+                    "cuda", dtype=torch.bfloat16, enabled=device.type == "cuda"
+                ):
+                    vout = motion_model(bv["features"])
+                    _, vm = compute_multitask_loss(vout, bv)
+                loss_sum += vm["loss"]
+                n_b += 1
+
+        ctc_cer_sum = 0.0
+        cached_preds: list[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = []
+        with torch.no_grad():
+            for item in val_views:
+                x = torch.from_numpy(item["features"].astype(np.float32)).unsqueeze(0).to(device)
+                with torch.amp.autocast(
+                    "cuda", dtype=torch.bfloat16, enabled=device.type == "cuda"
+                ):
+                    out_v = motion_model(x)
+                ctc_np = out_v["ctc_logits"][0].float().cpu().numpy()
+                tap_p = torch.sigmoid(out_v["tap_logits"][0]).float().cpu().numpy()
+                f_probs = F.softmax(out_v["finger_logits"][0].float(), dim=-1).cpu().numpy()
+                ctc_cer_sum += compute_cer(greedy_ctc_decode(ctc_np), item["text"].lower())
+                cached_preds.append((tap_p, f_probs, item["frame_peak"], item["finger_id"]))
+
+        val_ctc_cer = ctc_cer_sum / max(len(val_views), 1)
+        thresholds = [0.35, 0.40, 0.45, 0.50, 0.55, 0.60, 0.65, 0.70, 0.75]
+        best_f1 = -1.0
+        best_thr = 0.50
+        best_facc = 0.0
+        for thr in thresholds:
+            tp = fp = fn = fok = ftot = 0
+            for tap_p, f_probs, gt_p, gt_f in cached_preds:
+                pks = detect_tap_peaks(tap_p, threshold=thr, min_gap=5)
+                pf = [int(np.argmax(f_probs[p])) for p in pks]
+                a, b, c, d, e = match_peaks_and_score(pks, gt_p, pf, gt_f)
+                tp += a
+                fp += b
+                fn += c
+                fok += d
+                ftot += e
+            prec = tp / max(tp + fp, 1)
+            rec = tp / max(tp + fn, 1)
+            f1 = 2.0 * prec * rec / max(prec + rec, 1e-8)
+            facc = fok / max(ftot, 1)
+            if f1 > best_f1:
+                best_f1 = f1
+                best_thr = thr
+                best_facc = facc
+        return loss_sum / max(n_b, 1), val_ctc_cer, best_f1, best_thr, best_facc
+
     s1_history: list[dict[str, Any]] = []
-    best_s1_val = math.inf
+    best_s1_score = math.inf
+    best_s1_val_loss = math.inf
+    optimal_tap_threshold = 0.50
     s1_best_path = run_dir / "motion_conformer.pt"
     step_s1 = 0
 
@@ -350,12 +390,12 @@ def train_and_eval_remote(
         print(f"[Stage 1] Reusing existing checkpoint at {s1_best_path}", flush=True)
         ckpt_s1 = torch.load(s1_best_path, map_location=device, weights_only=True)
         motion_model.load_state_dict(ckpt_s1["state_dict"])
-        best_s1_val = float(ckpt_s1.get("best_val_loss", float("nan")))
+        best_s1_val_loss = float(ckpt_s1.get("best_val_loss", float("nan")))
+        optimal_tap_threshold = float(ckpt_s1.get("optimal_tap_threshold", 0.50))
         s1_epochs = 0
-        s1_history.append({"reused_checkpoint": str(s1_best_path), "best_val_loss": best_s1_val})
+        s1_history.append({"reused_checkpoint": str(s1_best_path)})
     else:
         for epoch in range(s1_epochs):
-            train_ds.seed = seed + epoch * 100003
             motion_model.train()
             tr_loss_sum = 0.0
             tr_steps = 0
@@ -377,58 +417,61 @@ def train_and_eval_remote(
                 tr_steps += 1
                 step_s1 += 1
 
-            # Validate Stage 1
-            motion_model.eval()
-            val_loss_sum = 0.0
-            val_steps = 0
-            with torch.no_grad():
-                for batch in val_loader:
-                    b_dev = {k: v.to(device, non_blocking=True) for k, v in batch.items()}
-                    with torch.amp.autocast(
-                        "cuda", dtype=torch.bfloat16, enabled=device.type == "cuda"
-                    ):
-                        out = motion_model(b_dev["features"])
-                        _, vm = compute_multitask_loss(out, b_dev)
-                    val_loss_sum += vm["loss"]
-                    val_steps += 1
-
             tr_loss = tr_loss_sum / max(tr_steps, 1)
-            val_loss = val_loss_sum / max(val_steps, 1)
-            s1_history.append(
-                {
-                    "epoch": epoch + 1,
-                    "train_loss": round(tr_loss, 4),
-                    "val_loss": round(val_loss, 4),
-                    "lr": round(sched_s1.get_last_lr()[0], 6),
-                }
-            )
-            print(
-                f"[Stage 1] epoch {epoch + 1}/{s1_epochs} "
-                f"train_loss={tr_loss:.4f} val_loss={val_loss:.4f}",
-                flush=True,
-            )
-            if val_loss < best_s1_val:
-                best_s1_val = val_loss
-                torch.save(
+            do_val = smoke or ((epoch + 1) % 5 == 0) or (epoch + 1 == s1_epochs)
+            if do_val:
+                v_loss, v_cer, v_f1, v_thr, v_facc = _eval_stage1_val()
+                val_score = v_cer + 0.5 * (1.0 - v_f1) + 0.5 * (1.0 - v_facc)
+                s1_history.append(
                     {
-                        "config": motion_model.config,
-                        "state_dict": motion_model.state_dict(),
-                        "best_val_loss": best_s1_val,
-                    },
-                    s1_best_path,
+                        "epoch": epoch + 1,
+                        "train_loss": round(tr_loss, 4),
+                        "val_loss": round(v_loss, 4),
+                        "val_ctc_cer": round(v_cer, 4),
+                        "val_tap_f1": round(v_f1, 4),
+                        "val_tap_thr": round(v_thr, 2),
+                        "val_finger_acc": round(v_facc, 4),
+                        "val_score": round(val_score, 4),
+                        "lr": round(sched_s1.get_last_lr()[0], 6),
+                    }
+                )
+                print(
+                    f"[Stage 1] ep {epoch + 1}/{s1_epochs} loss={tr_loss:.4f} "
+                    f"val_loss={v_loss:.4f} ctc_cer={v_cer:.4f} "
+                    f"tap_f1={v_f1:.4f}@{v_thr:.2f} f_acc={v_facc:.4f} score={val_score:.4f}",
+                    flush=True,
+                )
+                if val_score < best_s1_score:
+                    best_s1_score = val_score
+                    best_s1_val_loss = v_loss
+                    optimal_tap_threshold = float(v_thr)
+                    torch.save(
+                        {
+                            "config": motion_model.config,
+                            "state_dict": motion_model.state_dict(),
+                            "best_val_loss": best_s1_val_loss,
+                            "best_val_score": best_s1_score,
+                            "optimal_tap_threshold": optimal_tap_threshold,
+                        },
+                        s1_best_path,
+                    )
+            elif (epoch + 1) % 5 == 1 or epoch == 0:
+                print(
+                    f"[Stage 1] ep {epoch + 1}/{s1_epochs} loss={tr_loss:.4f} "
+                    f"lr={sched_s1.get_last_lr()[0]:.6f}",
+                    flush=True,
                 )
             if step_s1 >= max_s1_steps:
                 break
 
     s1_elapsed = time.time() - s1_t0
-    # Reload best Stage 1 checkpoint
     best_s1 = torch.load(s1_best_path, map_location=device, weights_only=True)
     motion_model.load_state_dict(best_s1["state_dict"])
     motion_model.eval()
     vol.commit()
 
     # ------------------------------------------------------------------
-    # Stage 2: MotionBertForTyping (TypeAnywhere CHI 2022)
+    # Stage 2A: Corpus pre-finetuning (key_gate=0.0 50%, temp-smoothed 50%)
     # ------------------------------------------------------------------
     s2_t0 = time.time()
     tokenizer = load_bert_tokenizer(DEFAULT_BERT_NAME)
@@ -438,79 +481,105 @@ def train_and_eval_remote(
     bert_model = MotionBertForTyping(pretrained_name=DEFAULT_BERT_NAME).to(device)
     n_params_s2 = sum(p.numel() for p in bert_model.parameters())
 
-    num_lm_pairs = 240 if smoke else 120_000
+    num_lm_pairs = 512 if smoke else 150_000
     lm_pairs, lm_stats = _build_lm_pairs(num_lm_pairs, smoke=smoke, seed=seed)
-    print(f"[Stage 2] LM pairs built: {lm_stats}", flush=True)
+    print(f"[Stage 2A] LM pairs built: {lm_stats}", flush=True)
 
-    # Pre-build small validation set from VAL_PHRASES (no test leakage!)
-    val_rng = np.random.default_rng(seed + 777)
-    s2_val_examples: list[tuple[list[int], np.ndarray, np.ndarray, np.ndarray]] = []
-    for i, phrase in enumerate(VAL_PHRASES[: (10 if smoke else len(VAL_PHRASES))]):
-        pre = ""
-        target = phrase.lower()
-        p_ids = build_prefix_ids(tokenizer, pre)
-        fp, lkp, y = _simulate_style_priors(target, i % len(STYLE_BUCKETS), val_rng, 0.0)
-        s2_val_examples.append((p_ids, fp, lkp, y))
-
-    def _collate_s2(items: list[tuple[list[int], np.ndarray, np.ndarray, np.ndarray]]) -> dict:
-        bsz = len(items)
-        max_p = max(len(x[0]) for x in items)
-        max_m = max(x[1].shape[0] for x in items)
-        p_ids = torch.zeros((bsz, max_p), dtype=torch.long)
-        p_mask = torch.zeros((bsz, max_p), dtype=torch.long)
-        fp = torch.zeros((bsz, max_m, 10), dtype=torch.float32)
-        lkp = torch.zeros((bsz, max_m, 33), dtype=torch.float32)
-        t_mask = torch.zeros((bsz, max_m), dtype=torch.long)
-        y = torch.full((bsz, max_m), -100, dtype=torch.long)
-        for i, (pi, fpi, lkpi, yi) in enumerate(items):
-            lp = len(pi)
-            lm = fpi.shape[0]
-            p_ids[i, :lp] = torch.tensor(pi, dtype=torch.long)
-            p_mask[i, :lp] = 1
-            fp[i, :lm] = torch.from_numpy(fpi)
-            lkp[i, :lm] = torch.from_numpy(lkpi)
-            t_mask[i, :lm] = 1
-            y[i, :lm] = torch.from_numpy(yi)
-        return {
-            "prefix_ids": p_ids.to(device),
-            "prefix_mask": p_mask.to(device),
-            "finger_probs": fp.to(device),
-            "log_key_probs": lkp.to(device),
-            "tap_mask": t_mask.to(device),
-            "targets": y.to(device),
-        }
-
-    batch_size_s2 = 8 if smoke else 64
-    total_steps_s2 = 15 if smoke else max(num_lm_pairs // batch_size_s2, 1)
-    opt_s2 = torch.optim.AdamW(bert_model.parameters(), lr=5e-5, weight_decay=1e-2)
-    sched_s2 = torch.optim.lr_scheduler.CosineAnnealingLR(
-        opt_s2,
-        T_max=max(total_steps_s2, 1),
-        eta_min=5e-6,
+    lm_ds = TypingLMDataset(
+        lm_pairs,
+        tokenizer=tokenizer,
+        key_dropout_prob=0.50,
+        finger_noise_prob=0.08,
+        non_thumb_space_prob=0.20,
+        seed=seed + 123,
+    )
+    batch_size_2a = 16 if smoke else 128
+    lm_loader = DataLoader(
+        lm_ds,
+        batch_size=batch_size_2a,
+        shuffle=True,
+        num_workers=0 if smoke else 4,
+        collate_fn=collate_typing_lm_batch,
+        drop_last=True,
     )
 
-    train_rng_s2 = np.random.default_rng(seed + 123)
-    s2_best_path = run_dir / "motion_bert.pt"
-    best_s2_val = math.inf
-    s2_history: list[dict[str, Any]] = []
-    pair_cursor = 0
-    eval_every = 5 if smoke else 250
+    val_phrases = list(VAL_PHRASES[: (10 if smoke else len(VAL_PHRASES))])
+    val_lm_ds = TypingLMDataset(
+        [("", p.lower()) for p in val_phrases],
+        tokenizer=tokenizer,
+        key_dropout_prob=0.0,
+        finger_noise_prob=0.05,
+        non_thumb_space_prob=0.20,
+        seed=seed + 777,
+    )
+    val_lm_items = [val_lm_ds[i] for i in range(len(val_lm_ds))]
+    val_lm_batch = {k: v.to(device) for k, v in collate_typing_lm_batch(val_lm_items).items()}
 
-    bert_model.train()
+    def _eval_s2_val() -> tuple[float, float, float]:
+        bert_model.eval()
+        with (
+            torch.no_grad(),
+            torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=device.type == "cuda"),
+        ):
+            # Pure finger-ID accuracy (key_gate = 0.0)
+            logits_pure = bert_model(
+                val_lm_batch["prefix_ids"],
+                val_lm_batch["prefix_mask"],
+                val_lm_batch["finger_probs"],
+                val_lm_batch["log_key_probs"],
+                val_lm_batch["tap_mask"],
+                key_gate=0.0,
+            )
+            # Fused accuracy (key_gate = 1.0)
+            logits_fused = bert_model(
+                val_lm_batch["prefix_ids"],
+                val_lm_batch["prefix_mask"],
+                val_lm_batch["finger_probs"],
+                val_lm_batch["log_key_probs"],
+                val_lm_batch["tap_mask"],
+                key_gate=1.0,
+            )
+            y = val_lm_batch["target_ids"]
+            valid = y != -100
+            vloss = float(
+                F.cross_entropy(
+                    logits_fused.reshape(-1, logits_fused.shape[-1]).float(),
+                    y.reshape(-1),
+                    ignore_index=-100,
+                ).item()
+            )
+            pure_acc = float((logits_pure.argmax(dim=-1)[valid] == y[valid]).float().mean().item())
+            fused_acc = float(
+                (logits_fused.argmax(dim=-1)[valid] == y[valid]).float().mean().item()
+            )
+        return vloss, pure_acc, fused_acc
+
+    total_steps_2a = 15 if smoke else 10_000
+    opt_2a = torch.optim.AdamW(bert_model.parameters(), lr=2.5e-4, weight_decay=1e-2)
+    sched_2a = _make_warmup_cosine_scheduler(
+        opt_2a,
+        warmup_steps=5 if smoke else 500,
+        total_steps=total_steps_2a,
+    )
+
+    s2_best_path = run_dir / "motion_bert.pt"
+    best_2a_score = -1.0
+    best_s2_val = math.inf
+    s2a_history: list[dict[str, Any]] = []
+    eval_every_2a = 5 if smoke else 1000
+
+    lm_iter = iter(lm_loader)
     running_loss = 0.0
     running_n = 0
-    for step in range(1, total_steps_s2 + 1):
-        batch_items: list[tuple[list[int], np.ndarray, np.ndarray, np.ndarray]] = []
-        for _ in range(batch_size_s2):
-            pre, target = lm_pairs[pair_cursor % len(lm_pairs)]
-            pair_cursor += 1
-            p_ids = build_prefix_ids(tokenizer, pre)
-            style_i = int(train_rng_s2.integers(0, len(STYLE_BUCKETS)))
-            fp, lkp, y = _simulate_style_priors(target, style_i, train_rng_s2, 0.35)
-            batch_items.append((p_ids, fp, lkp, y))
-
-        b = _collate_s2(batch_items)
-        opt_s2.zero_grad(set_to_none=True)
+    bert_model.train()
+    for step in range(1, total_steps_2a + 1):
+        try:
+            batch = next(lm_iter)
+        except StopIteration:
+            lm_iter = iter(lm_loader)
+            batch = next(lm_iter)
+        b = {k: v.to(device, non_blocking=True) for k, v in batch.items()}
+        opt_2a.zero_grad(set_to_none=True)
         with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=device.type == "cuda"):
             logits = bert_model(
                 b["prefix_ids"],
@@ -518,57 +587,43 @@ def train_and_eval_remote(
                 b["finger_probs"],
                 b["log_key_probs"],
                 b["tap_mask"],
+                key_gate=b["key_gate"],
             )
             loss = F.cross_entropy(
                 logits.reshape(-1, logits.shape[-1]).float(),
-                b["targets"].reshape(-1),
+                b["target_ids"].reshape(-1),
                 ignore_index=-100,
             )
         loss.backward()
         torch.nn.utils.clip_grad_norm_(bert_model.parameters(), 1.0)
-        opt_s2.step()
-        sched_s2.step()
+        opt_2a.step()
+        sched_2a.step()
         running_loss += float(loss.detach().item())
         running_n += 1
 
-        if step % eval_every == 0 or step == total_steps_s2:
-            bert_model.eval()
-            vb = _collate_s2(s2_val_examples)
-            with (
-                torch.no_grad(),
-                torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=device.type == "cuda"),
-            ):
-                vlogits = bert_model(
-                    vb["prefix_ids"],
-                    vb["prefix_mask"],
-                    vb["finger_probs"],
-                    vb["log_key_probs"],
-                    vb["tap_mask"],
-                )
-                vloss = float(
-                    F.cross_entropy(
-                        vlogits.reshape(-1, vlogits.shape[-1]).float(),
-                        vb["targets"].reshape(-1),
-                        ignore_index=-100,
-                    ).item()
-                )
+        if step % eval_every_2a == 0 or step == total_steps_2a:
+            vloss, pure_acc, fused_acc = _eval_s2_val()
             tr_l = running_loss / max(running_n, 1)
             running_loss = 0.0
             running_n = 0
-            s2_history.append(
+            s2a_history.append(
                 {
                     "step": step,
                     "train_loss": round(tr_l, 4),
                     "val_loss": round(vloss, 4),
-                    "lr": round(sched_s2.get_last_lr()[0], 6),
+                    "val_pure_finger_acc": round(pure_acc, 4),
+                    "val_fused_acc": round(fused_acc, 4),
+                    "lr": round(sched_2a.get_last_lr()[0], 6),
                 }
             )
             print(
-                f"[Stage 2] step {step}/{total_steps_s2} "
-                f"train_loss={tr_l:.4f} val_loss={vloss:.4f}",
+                f"[Stage 2A] step {step}/{total_steps_2a} loss={tr_l:.4f} "
+                f"val_loss={vloss:.4f} pure_acc={pure_acc:.4f} fused_acc={fused_acc:.4f}",
                 flush=True,
             )
-            if vloss < best_s2_val:
+            score = 0.5 * (pure_acc + fused_acc)
+            if score > best_2a_score:
+                best_2a_score = score
                 best_s2_val = vloss
                 torch.save(
                     {
@@ -581,23 +636,221 @@ def train_and_eval_remote(
                 )
             bert_model.train()
 
+    # Reload best Phase 2A checkpoint before Phase 2B adaptation
+    best_2a = torch.load(s2_best_path, map_location=device, weights_only=True)
+    bert_model.load_state_dict(best_2a["state_dict"])
+
+    # ------------------------------------------------------------------
+    # Stage 2B: Adapt to frozen Stage 1 posteriors on non-idle TRAIN views
+    # ------------------------------------------------------------------
+    print("[Stage 2B] Extracting frozen Stage 1 posteriors on train views...", flush=True)
+    motion_model.eval()
+    post_samples: list[dict[str, Any]] = []
+    # Keep printable key indices (exclude backspace)
+    printable_idx_set = set(PRINTABLE_TOKENS)
+    from research.sim_v1.keyboard import VOCAB_TOKENS
+
+    with torch.no_grad():
+        for item in train_views:
+            if item["kind"] == "idle" or len(item["frame_peak"]) == 0:
+                continue
+            x = torch.from_numpy(item["features"].astype(np.float32)).unsqueeze(0).to(device)
+            with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=device.type == "cuda"):
+                out_t = motion_model(x)
+            fp_all = F.softmax(out_t["finger_logits"][0].float(), dim=-1).cpu().numpy()
+            kl_all = out_t["key_logits"][0].float().cpu().numpy()
+
+            peaks = item["frame_peak"]
+            tok_idxs = item["token_idx"]
+            fps_sel: list[np.ndarray] = []
+            kps_sel: list[np.ndarray] = []
+            tgts_sel: list[int] = []
+            t_len = fp_all.shape[0]
+            for pk, tidx in zip(peaks, tok_idxs, strict=True):
+                pk_i = int(pk)
+                if not (0 <= pk_i < t_len):
+                    continue
+                tok = VOCAB_TOKENS[int(tidx)]
+                if tok not in printable_idx_set:
+                    continue
+                fps_sel.append(fp_all[pk_i])
+                kps_sel.append(key_logits_to_printable_probs(kl_all[pk_i]))
+                tgts_sel.append(TOKEN_TO_PRINTABLE_IDX[tok])
+            if fps_sel:
+                post_samples.append(
+                    {
+                        "pre_text": "",
+                        "finger_probs": np.stack(fps_sel, axis=0),
+                        "key_probs": np.stack(kps_sel, axis=0),
+                        "target_ids": np.array(tgts_sel, dtype=np.int64),
+                    }
+                )
+    print(f"[Stage 2B] Collected {len(post_samples)} train posterior sequences", flush=True)
+
+    s2b_history: list[dict[str, Any]] = []
+    if post_samples:
+        post_ds = Stage1PosteriorDataset(
+            post_samples,
+            tokenizer=tokenizer,
+            key_dropout_prob=0.30,
+            seed=seed + 555,
+        )
+        bs_2b = 8 if smoke else 64
+        post_loader = DataLoader(
+            post_ds,
+            batch_size=bs_2b,
+            shuffle=True,
+            num_workers=0,
+            collate_fn=collate_typing_lm_batch,
+        )
+        steps_2b = 10 if smoke else 1500
+        opt_2b = torch.optim.AdamW(bert_model.parameters(), lr=5e-5, weight_decay=1e-2)
+        sched_2b = _make_warmup_cosine_scheduler(
+            opt_2b, warmup_steps=max(1, int(0.05 * steps_2b)), total_steps=steps_2b
+        )
+        best_2b_cer = math.inf
+        post_iter = iter(post_loader)
+        eval_every_2b = 5 if smoke else 300
+        run_l = 0.0
+        run_n = 0
+        bert_model.train()
+        for step in range(1, steps_2b + 1):
+            try:
+                batch = next(post_iter)
+            except StopIteration:
+                post_iter = iter(post_loader)
+                batch = next(post_iter)
+            b = {k: v.to(device, non_blocking=True) for k, v in batch.items()}
+            opt_2b.zero_grad(set_to_none=True)
+            with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=device.type == "cuda"):
+                logits = bert_model(
+                    b["prefix_ids"],
+                    b["prefix_mask"],
+                    b["finger_probs"],
+                    b["log_key_probs"],
+                    b["tap_mask"],
+                    key_gate=b["key_gate"],
+                )
+                loss = F.cross_entropy(
+                    logits.reshape(-1, logits.shape[-1]).float(),
+                    b["target_ids"].reshape(-1),
+                    ignore_index=-100,
+                )
+            loss.backward()
+            torch.nn.utils.clip_grad_norm_(bert_model.parameters(), 1.0)
+            opt_2b.step()
+            sched_2b.step()
+            run_l += float(loss.detach().item())
+            run_n += 1
+
+            if step % eval_every_2b == 0 or step == steps_2b:
+                val_tmp = evaluate_split(
+                    data_dir,
+                    "val",
+                    motion_model,
+                    bert_model,
+                    tokenizer,
+                    device=device,
+                    tap_threshold=optimal_tap_threshold,
+                    prior_alpha=0.20,
+                    min_gap=5,
+                )
+                val_c_cer = val_tmp["models"]["model_c_ghosttype"]["cer"]
+                tr_l = run_l / max(run_n, 1)
+                run_l = 0.0
+                run_n = 0
+                s2b_history.append(
+                    {
+                        "step": step,
+                        "train_loss": round(tr_l, 4),
+                        "val_model_c_cer": val_c_cer,
+                    }
+                )
+                print(
+                    f"[Stage 2B] step {step}/{steps_2b} loss={tr_l:.4f} "
+                    f"val_model_c_cer={val_c_cer:.4f}",
+                    flush=True,
+                )
+                if val_c_cer <= best_2b_cer:
+                    best_2b_cer = val_c_cer
+                    torch.save(
+                        {
+                            "pretrained_name": DEFAULT_BERT_NAME,
+                            "bert_config": bert_model.bert.config.to_dict(),
+                            "state_dict": bert_model.state_dict(),
+                            "best_val_loss": best_s2_val,
+                            "best_val_model_c_cer": best_2b_cer,
+                        },
+                        s2_best_path,
+                    )
+                bert_model.train()
+
     s2_elapsed = time.time() - s2_t0
     best_s2 = torch.load(s2_best_path, map_location=device, weights_only=True)
     bert_model.load_state_dict(best_s2["state_dict"])
     bert_model.eval()
 
     # ------------------------------------------------------------------
-    # Full Evaluation on val and locked blind test
+    # Tune optimal_prior_alpha strictly on val
     # ------------------------------------------------------------------
-    val_eval = evaluate_split(data_dir, "val", motion_model, bert_model, tokenizer, device=device)
-    test_eval = evaluate_split(data_dir, "test", motion_model, bert_model, tokenizer, device=device)
+    alpha_sweep: dict[str, float] = {}
+    optimal_prior_alpha = 0.20
+    best_alpha_cer = math.inf
+    for alpha in (0.0, 0.15, 0.30, 0.45):
+        ev = evaluate_split(
+            data_dir,
+            "val",
+            motion_model,
+            bert_model,
+            tokenizer,
+            device=device,
+            tap_threshold=optimal_tap_threshold,
+            prior_alpha=alpha,
+            min_gap=5,
+        )
+        c_cer = float(ev["models"]["model_c_ghosttype"]["cer"])
+        alpha_sweep[str(alpha)] = c_cer
+        if c_cer < best_alpha_cer:
+            best_alpha_cer = c_cer
+            optimal_prior_alpha = alpha
+    print(
+        f"[Calibrate] optimal_tap_threshold={optimal_tap_threshold} "
+        f"optimal_prior_alpha={optimal_prior_alpha} sweep={alpha_sweep}",
+        flush=True,
+    )
+
+    # ------------------------------------------------------------------
+    # Final Evaluation on val and locked blind test
+    # ------------------------------------------------------------------
+    val_eval = evaluate_split(
+        data_dir,
+        "val",
+        motion_model,
+        bert_model,
+        tokenizer,
+        device=device,
+        tap_threshold=optimal_tap_threshold,
+        prior_alpha=optimal_prior_alpha,
+        min_gap=5,
+    )
+    test_eval = evaluate_split(
+        data_dir,
+        "test",
+        motion_model,
+        bert_model,
+        tokenizer,
+        device=device,
+        tap_threshold=optimal_tap_threshold,
+        prior_alpha=optimal_prior_alpha,
+        min_gap=5,
+    )
 
     total_elapsed = time.time() - t_start
-    # L40S on Modal ~= $1.95/hr (~$0.00054/s)
     est_gpu_cost = round(total_elapsed * (1.95 / 3600.0), 4)
 
     result = {
         "mode": mode,
+        "version": "v1.1",
         "seed": seed,
         "device": str(device),
         "gpu": torch.cuda.get_device_name(0) if torch.cuda.is_available() else "cpu",
@@ -605,19 +858,28 @@ def train_and_eval_remote(
             "causal_motion_conformer": n_params_s1,
             "motion_bert_for_typing": n_params_s2,
         },
+        "calibration": {
+            "optimal_tap_threshold": optimal_tap_threshold,
+            "optimal_prior_alpha": optimal_prior_alpha,
+            "prior_alpha_sweep_val_cer": alpha_sweep,
+        },
         "stage1": {
+            "views_per_episode": n_views,
             "epochs": s1_epochs,
             "steps": step_s1,
-            "best_val_loss": round(best_s1_val, 4),
+            "best_val_loss": round(best_s1_val_loss, 4),
+            "best_val_score": round(best_s1_score, 4) if math.isfinite(best_s1_score) else None,
             "elapsed_s": round(s1_elapsed, 2),
             "history": s1_history,
         },
         "stage2": {
             "lm_stats": lm_stats,
-            "steps": total_steps_s2,
+            "phase_2a_steps": total_steps_2a,
+            "phase_2b_sequences": len(post_samples),
             "best_val_loss": round(best_s2_val, 4),
             "elapsed_s": round(s2_elapsed, 2),
-            "history": s2_history,
+            "history_2a": s2a_history,
+            "history_2b": s2b_history,
         },
         "eval_val": val_eval,
         "eval_test": test_eval,
@@ -630,10 +892,13 @@ def train_and_eval_remote(
         json.dumps(
             {
                 "mode": mode,
+                "version": "v1.1",
                 "seed": seed,
                 "stage1_config": motion_model.config,
                 "bert_name": DEFAULT_BERT_NAME,
                 "params": result["params"],
+                "optimal_tap_threshold": optimal_tap_threshold,
+                "optimal_prior_alpha": optimal_prior_alpha,
                 "best_s1_val_loss": result["stage1"]["best_val_loss"],
                 "best_s2_val_loss": result["stage2"]["best_val_loss"],
             },

@@ -1,254 +1,272 @@
-"""Streaming-capable CausalMotionConformer for palm-invariant motion-to-text.
-
-Architecture (~3.1M parameters with default config):
-  - Input projection: LayerNorm -> Linear(459, d_model=192) -> Dropout
-  - 5 Causal Conformer blocks:
-      - Half-step FFN (SwiGLU / SiLU)
-      - Causal left-context Multi-Head Self-Attention (window=96 frames)
-      - Causal depthwise separable 1D convolution (kernel=7)
-      - Half-step FFN
-  - Multi-task heads:
-      - ctc_logits:    (B, T, 35)  blank + 34 VOCAB_TOKENS
-      - tap_logits:    (B, T)      Gaussian peak logit
-      - finger_logits: (B, T, 10)  10-finger class logits
-      - key_logits:    (B, T, 34)  stroke-character logits
-
-Batch forward and incremental single-frame `step()` share the exact same weights
-and causal buffers, guaranteeing numerical parity within float32 tolerance.
-"""
+"""Streaming CausalMotionConformer for multi-task hand-motion decoding."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Any
 
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from research.typeanywhere_v1.dataset import NUM_CTC_CLASSES, NUM_FINGERS, NUM_KEY_CLASSES
+from research.typeanywhere_v1.dataset import (
+    NUM_CTC_CLASSES,
+    NUM_FINGERS,
+    NUM_KEY_CLASSES,
+)
 from research.typeanywhere_v1.features import FEATURE_DIM
 
 
-@dataclass
-class ConformerStreamState:
-    """Per-block causal KV and depthwise conv buffers for single-frame streaming."""
+class CausalDepthwiseConv1d(nn.Module):
+    """Strictly causal 1D depthwise convolution with explicit left-padding/state cache."""
 
-    k_cache: list[torch.Tensor]  # each (B, n_heads, <=attn_window, head_dim)
-    v_cache: list[torch.Tensor]  # each (B, n_heads, <=attn_window, head_dim)
-    conv_cache: list[torch.Tensor]  # each (B, d_model, conv_kernel - 1)
-
-
-class CausalConformerFFN(nn.Module):
-    def __init__(self, d_model: int, expansion: int = 3, dropout: float = 0.1) -> None:
+    def __init__(self, channels: int, kernel_size: int = 9) -> None:
         super().__init__()
-        hidden = d_model * expansion
-        self.norm = nn.LayerNorm(d_model)
-        self.net = nn.Sequential(
-            nn.Linear(d_model, hidden),
-            nn.SiLU(),
-            nn.Dropout(dropout),
-            nn.Linear(hidden, d_model),
-            nn.Dropout(dropout),
+        self.channels = channels
+        self.kernel_size = kernel_size
+        self.pad = kernel_size - 1
+        self.conv = nn.Conv1d(
+            channels,
+            channels,
+            kernel_size=kernel_size,
+            groups=channels,
+            padding=0,
+            bias=True,
         )
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        return self.net(self.norm(x))
+        """Batch forward on `(B, T, C)`."""
+        xc = x.transpose(1, 2)  # (B, C, T)
+        xp = F.pad(xc, (self.pad, 0))
+        return self.conv(xp).transpose(1, 2)
+
+    def step(self, x_t: torch.Tensor, cache: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        """Single-frame causal step. `x_t`: `(B, C)`, `cache`: `(B, C, pad)`."""
+        buf = torch.cat([cache, x_t.unsqueeze(-1)], dim=-1)  # (B, C, kernel_size)
+        out = self.conv(buf).squeeze(-1)  # (B, C)
+        new_cache = buf[:, :, 1:].contiguous() if self.pad > 0 else cache
+        return out, new_cache
 
 
 class CausalLocalAttention(nn.Module):
-    """Multi-head causal self-attention restricted to a left window of `window` frames."""
+    """Causal multi-head self-attention restricted to a left-context window."""
 
     def __init__(
         self,
         d_model: int,
-        n_heads: int = 6,
-        window: int = 96,
+        n_heads: int = 7,
+        window_size: int = 96,
         dropout: float = 0.1,
     ) -> None:
         super().__init__()
         if d_model % n_heads != 0:
-            raise ValueError(f"d_model ({d_model}) must be divisible by n_heads ({n_heads})")
+            raise ValueError(f"d_model={d_model} must be divisible by n_heads={n_heads}")
         self.d_model = d_model
         self.n_heads = n_heads
         self.head_dim = d_model // n_heads
-        self.window = window
+        self.window_size = window_size
         self.scale = self.head_dim**-0.5
 
-        self.norm = nn.LayerNorm(d_model)
         self.qkv = nn.Linear(d_model, 3 * d_model)
         self.out_proj = nn.Linear(d_model, d_model)
         self.attn_drop = nn.Dropout(dropout)
-        self.out_drop = nn.Dropout(dropout)
+
+    def _causal_window_mask(self, t_len: int, device: torch.device) -> torch.Tensor:
+        """Return `(T, T)` bool mask where True = allowed to attend."""
+        idx = torch.arange(t_len, device=device)
+        diff = idx[:, None] - idx[None, :]
+        return (diff >= 0) & (diff < self.window_size)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        bsz, seq_len, _ = x.shape
-        h = self.norm(x)
-        qkv = self.qkv(h).view(bsz, seq_len, 3, self.n_heads, self.head_dim)
+        """Batch forward on `(B, T, D)`."""
+        bsz, t_len, _ = x.shape
+        qkv = self.qkv(x).view(bsz, t_len, 3, self.n_heads, self.head_dim)
         q, k, v = qkv.unbind(dim=2)
-        q = q.transpose(1, 2)  # (B, H, T, D)
+        q = q.transpose(1, 2)  # (B, H, T, Dh)
         k = k.transpose(1, 2)
         v = v.transpose(1, 2)
 
         scores = torch.matmul(q, k.transpose(-2, -1)) * self.scale
-        idx = torch.arange(seq_len, device=x.device)
-        diff = idx[:, None] - idx[None, :]  # i - j
-        allowed = (diff >= 0) & (diff < self.window)
-        scores = scores.masked_fill(~allowed[None, None, :, :], float("-inf"))
-        attn = F.softmax(scores, dim=-1)
-        attn = self.attn_drop(attn)
-        out = torch.matmul(attn, v).transpose(1, 2).contiguous().view(bsz, seq_len, self.d_model)
-        return self.out_drop(self.out_proj(out))
+        mask = self._causal_window_mask(t_len, x.device)
+        scores = scores.masked_fill(~mask.unsqueeze(0).unsqueeze(0), -1e4)
+        attn = self.attn_drop(F.softmax(scores, dim=-1))
+        out = torch.matmul(attn, v).transpose(1, 2).contiguous().view(bsz, t_len, self.d_model)
+        return self.out_proj(out)
 
     def step(
         self,
-        x_frame: torch.Tensor,
+        x_t: torch.Tensor,
         k_cache: torch.Tensor,
         v_cache: torch.Tensor,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-        """Process a single frame `(B, 1, D)` using rolling KV cache."""
-        bsz = x_frame.shape[0]
-        h = self.norm(x_frame)
-        qkv = self.qkv(h).view(bsz, 1, 3, self.n_heads, self.head_dim)
-        q, k, v = qkv.unbind(dim=2)
-        q = q.transpose(1, 2)  # (B, H, 1, D)
-        k = k.transpose(1, 2)
-        v = v.transpose(1, 2)
+        """Single-frame causal step with rolling KV cache.
 
-        k_all = torch.cat([k_cache, k], dim=2)[:, :, -self.window :, :]
-        v_all = torch.cat([v_cache, v], dim=2)[:, :, -self.window :, :]
+        `x_t`: `(B, D)`, `k_cache`/`v_cache`: `(B, H, L, Dh)` where `L <= window_size - 1`.
+        """
+        bsz = x_t.shape[0]
+        qkv = self.qkv(x_t).view(bsz, 3, self.n_heads, self.head_dim)
+        q, k, v = qkv.unbind(dim=1)  # (B, H, Dh)
+        q = q.unsqueeze(2)  # (B, H, 1, Dh)
+        k_cat = torch.cat([k_cache, k.unsqueeze(2)], dim=2)
+        v_cat = torch.cat([v_cache, v.unsqueeze(2)], dim=2)
+        if k_cat.shape[2] > self.window_size:
+            k_cat = k_cat[:, :, -self.window_size :, :].contiguous()
+            v_cat = v_cat[:, :, -self.window_size :, :].contiguous()
 
-        scores = torch.matmul(q, k_all.transpose(-2, -1)) * self.scale
+        scores = torch.matmul(q, k_cat.transpose(-2, -1)) * self.scale
         attn = F.softmax(scores, dim=-1)
-        out = torch.matmul(attn, v_all).transpose(1, 2).contiguous().view(bsz, 1, self.d_model)
-        return self.out_proj(out), k_all, v_all
-
-
-class CausalDepthwiseConvModule(nn.Module):
-    """Causal Conformer convolution module with GLU gating and depthwise conv."""
-
-    def __init__(self, d_model: int, kernel_size: int = 7, dropout: float = 0.1) -> None:
-        super().__init__()
-        self.kernel_size = kernel_size
-        self.pad = kernel_size - 1
-        self.norm = nn.LayerNorm(d_model)
-        self.pw_in = nn.Linear(d_model, 2 * d_model)
-        self.dw_conv = nn.Conv1d(
-            d_model,
-            d_model,
-            kernel_size=kernel_size,
-            groups=d_model,
-            bias=True,
-        )
-        self.dw_norm = nn.LayerNorm(d_model)
-        self.pw_out = nn.Linear(d_model, d_model)
-        self.drop = nn.Dropout(dropout)
-
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
-        h = self.norm(x)
-        h = F.glu(self.pw_in(h), dim=-1)  # (B, T, D)
-        h = h.transpose(1, 2)  # (B, D, T)
-        h = F.pad(h, (self.pad, 0))
-        h = self.dw_conv(h).transpose(1, 2)  # (B, T, D)
-        h = F.silu(self.dw_norm(h))
-        return self.drop(self.pw_out(h))
-
-    def step(
-        self,
-        x_frame: torch.Tensor,
-        conv_cache: torch.Tensor,
-    ) -> tuple[torch.Tensor, torch.Tensor]:
-        """Process a single frame `(B, 1, D)` using rolling conv cache."""
-        h = self.norm(x_frame)
-        h = F.glu(self.pw_in(h), dim=-1).transpose(1, 2)  # (B, D, 1)
-        buf = torch.cat([conv_cache, h], dim=2)  # (B, D, kernel_size)
-        new_cache = buf[:, :, 1:]  # (B, D, kernel_size - 1)
-        out = self.dw_conv(buf).transpose(1, 2)  # (B, 1, D)
-        out = F.silu(self.dw_norm(out))
-        return self.pw_out(out), new_cache
+        out = torch.matmul(attn, v_cat).squeeze(2).contiguous().view(bsz, self.d_model)
+        return self.out_proj(out), k_cat, v_cat
 
 
 class CausalConformerBlock(nn.Module):
+    """Macaron-style Conformer block with causal attention and causal depthwise conv."""
+
     def __init__(
         self,
-        d_model: int = 192,
-        n_heads: int = 6,
+        d_model: int,
+        n_heads: int = 7,
+        conv_kernel: int = 9,
         attn_window: int = 96,
-        conv_kernel: int = 7,
         ffn_expansion: int = 3,
         dropout: float = 0.1,
     ) -> None:
         super().__init__()
-        self.ffn1 = CausalConformerFFN(d_model, ffn_expansion, dropout)
-        self.attn = CausalLocalAttention(d_model, n_heads, attn_window, dropout)
-        self.conv = CausalDepthwiseConvModule(d_model, conv_kernel, dropout)
-        self.ffn2 = CausalConformerFFN(d_model, ffn_expansion, dropout)
+        d_ff = d_model * ffn_expansion
+
+        self.ffn1_norm = nn.LayerNorm(d_model)
+        self.ffn1 = nn.Sequential(
+            nn.Linear(d_model, d_ff),
+            nn.SiLU(),
+            nn.Dropout(dropout),
+            nn.Linear(d_ff, d_model),
+            nn.Dropout(dropout),
+        )
+
+        self.attn_norm = nn.LayerNorm(d_model)
+        self.attn = CausalLocalAttention(
+            d_model=d_model,
+            n_heads=n_heads,
+            window_size=attn_window,
+            dropout=dropout,
+        )
+        self.attn_drop = nn.Dropout(dropout)
+
+        self.conv_norm = nn.LayerNorm(d_model)
+        self.conv_pw1 = nn.Linear(d_model, 2 * d_model)
+        self.conv_dw = CausalDepthwiseConv1d(d_model, kernel_size=conv_kernel)
+        self.conv_post_norm = nn.LayerNorm(d_model)
+        self.conv_pw2 = nn.Linear(d_model, d_model)
+        self.conv_drop = nn.Dropout(dropout)
+
+        self.ffn2_norm = nn.LayerNorm(d_model)
+        self.ffn2 = nn.Sequential(
+            nn.Linear(d_model, d_ff),
+            nn.SiLU(),
+            nn.Dropout(dropout),
+            nn.Linear(d_ff, d_model),
+            nn.Dropout(dropout),
+        )
+
         self.final_norm = nn.LayerNorm(d_model)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        x = x + 0.5 * self.ffn1(x)
-        x = x + self.attn(x)
-        x = x + self.conv(x)
-        x = x + 0.5 * self.ffn2(x)
+        x = x + 0.5 * self.ffn1(self.ffn1_norm(x))
+        x = x + self.attn_drop(self.attn(self.attn_norm(x)))
+
+        c = self.conv_pw1(self.conv_norm(x))
+        c = F.glu(c, dim=-1)
+        c = self.conv_dw(c)
+        c = F.silu(self.conv_post_norm(c))
+        c = self.conv_drop(self.conv_pw2(c))
+        x = x + c
+
+        x = x + 0.5 * self.ffn2(self.ffn2_norm(x))
         return self.final_norm(x)
 
     def step(
         self,
-        x_frame: torch.Tensor,
+        x_t: torch.Tensor,
+        conv_cache: torch.Tensor,
         k_cache: torch.Tensor,
         v_cache: torch.Tensor,
-        conv_cache: torch.Tensor,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
-        x = x_frame + 0.5 * self.ffn1(x_frame)
-        attn_out, new_k, new_v = self.attn.step(x, k_cache, v_cache)
-        x = x + attn_out
-        conv_out, new_conv = self.conv.step(x, conv_cache)
-        x = x + conv_out
-        x = x + 0.5 * self.ffn2(x)
-        return self.final_norm(x), new_k, new_v, new_conv
+        """Single-frame causal forward pass matching `forward()` exactly."""
+        x = x_t + 0.5 * self.ffn1(self.ffn1_norm(x_t))
+        a_out, k_new, v_new = self.attn.step(self.attn_norm(x), k_cache, v_cache)
+        x = x + a_out
+
+        c = self.conv_pw1(self.conv_norm(x))
+        c = F.glu(c, dim=-1)
+        c, conv_new = self.conv_dw.step(c, conv_cache)
+        c = F.silu(self.conv_post_norm(c))
+        c = self.conv_pw2(c)
+        x = x + c
+
+        x = x + 0.5 * self.ffn2(self.ffn2_norm(x))
+        return self.final_norm(x), conv_new, k_new, v_new
+
+
+@dataclass
+class ConformerStreamState:
+    """Rolling causal caches for frame-by-frame streaming inference."""
+
+    conv_caches: list[torch.Tensor]
+    k_caches: list[torch.Tensor]
+    v_caches: list[torch.Tensor]
 
 
 class CausalMotionConformer(nn.Module):
-    """Compact causal Conformer mapping 459-dim motion features to multi-task logits."""
+    """Compact streaming Causal Conformer (~5.5M params) with 4 multi-task heads."""
 
     def __init__(
         self,
         input_dim: int = FEATURE_DIM,
-        d_model: int = 192,
-        n_layers: int = 5,
-        n_heads: int = 6,
+        d_model: int = 224,
+        n_layers: int = 6,
+        n_heads: int = 7,
+        conv_kernel: int = 9,
         attn_window: int = 96,
-        conv_kernel: int = 7,
         ffn_expansion: int = 3,
         dropout: float = 0.1,
+        num_ctc_classes: int = NUM_CTC_CLASSES,
+        num_finger_classes: int = NUM_FINGERS,
+        num_key_classes: int = NUM_KEY_CLASSES,
     ) -> None:
         super().__init__()
-        self.config = {
+        self.config: dict[str, Any] = {
             "input_dim": input_dim,
             "d_model": d_model,
             "n_layers": n_layers,
             "n_heads": n_heads,
-            "attn_window": attn_window,
             "conv_kernel": conv_kernel,
+            "attn_window": attn_window,
             "ffn_expansion": ffn_expansion,
             "dropout": dropout,
+            "num_ctc_classes": num_ctc_classes,
+            "num_finger_classes": num_finger_classes,
+            "num_key_classes": num_key_classes,
         }
         self.d_model = d_model
         self.n_layers = n_layers
         self.n_heads = n_heads
         self.head_dim = d_model // n_heads
-        self.attn_window = attn_window
-        self.conv_kernel = conv_kernel
+        self.conv_pad = conv_kernel - 1
 
-        self.in_norm = nn.LayerNorm(input_dim)
-        self.in_proj = nn.Linear(input_dim, d_model)
-        self.in_drop = nn.Dropout(dropout)
+        # Linear projection BEFORE LayerNorm so no single input channel can rescale others.
+        self.in_proj = nn.Sequential(
+            nn.Linear(input_dim, d_model),
+            nn.LayerNorm(d_model),
+            nn.SiLU(),
+            nn.Dropout(dropout),
+        )
         self.blocks = nn.ModuleList(
             [
                 CausalConformerBlock(
                     d_model=d_model,
                     n_heads=n_heads,
-                    attn_window=attn_window,
                     conv_kernel=conv_kernel,
+                    attn_window=attn_window,
                     ffn_expansion=ffn_expansion,
                     dropout=dropout,
                 )
@@ -256,159 +274,151 @@ class CausalMotionConformer(nn.Module):
             ]
         )
 
-        self.ctc_head = nn.Linear(d_model, NUM_CTC_CLASSES)
+        self.ctc_head = nn.Linear(d_model, num_ctc_classes)
         self.tap_head = nn.Linear(d_model, 1)
-        self.finger_head = nn.Linear(d_model, NUM_FINGERS)
-        self.key_head = nn.Linear(d_model, NUM_KEY_CLASSES)
+        self.finger_head = nn.Linear(d_model, num_finger_classes)
+        self.key_head = nn.Linear(d_model, num_key_classes)
+
+    def count_parameters(self) -> int:
+        return sum(p.numel() for p in self.parameters() if p.requires_grad)
 
     def init_state(
-        self,
-        batch_size: int = 1,
-        device: torch.device | str = "cpu",
-        dtype: torch.dtype = torch.float32,
+        self, batch_size: int = 1, device: torch.device | None = None
     ) -> ConformerStreamState:
-        k_cache = [
-            torch.zeros((batch_size, self.n_heads, 0, self.head_dim), device=device, dtype=dtype)
+        dev = device or next(self.parameters()).device
+        dtype = next(self.parameters()).dtype
+        conv_caches = [
+            torch.zeros(batch_size, self.d_model, self.conv_pad, device=dev, dtype=dtype)
             for _ in range(self.n_layers)
         ]
-        v_cache = [
-            torch.zeros((batch_size, self.n_heads, 0, self.head_dim), device=device, dtype=dtype)
+        k_caches = [
+            torch.zeros(batch_size, self.n_heads, 0, self.head_dim, device=dev, dtype=dtype)
             for _ in range(self.n_layers)
         ]
-        conv_cache = [
-            torch.zeros(
-                (batch_size, self.d_model, self.conv_kernel - 1),
-                device=device,
-                dtype=dtype,
-            )
+        v_caches = [
+            torch.zeros(batch_size, self.n_heads, 0, self.head_dim, device=dev, dtype=dtype)
             for _ in range(self.n_layers)
         ]
-        return ConformerStreamState(k_cache=k_cache, v_cache=v_cache, conv_cache=conv_cache)
+        return ConformerStreamState(conv_caches=conv_caches, k_caches=k_caches, v_caches=v_caches)
 
     def forward(self, features: torch.Tensor) -> dict[str, torch.Tensor]:
-        """Run full sequence `(B, T, 459)` through causal Conformer."""
-        x = self.in_drop(self.in_proj(self.in_norm(features)))
-        for block in self.blocks:
-            x = block(x)
+        """Batch forward pass on `(B, T, input_dim)`."""
+        h = self.in_proj(features)
+        for blk in self.blocks:
+            h = blk(h)
         return {
-            "ctc_logits": self.ctc_head(x),
-            "tap_logits": self.tap_head(x).squeeze(-1),
-            "finger_logits": self.finger_head(x),
-            "key_logits": self.key_head(x),
+            "ctc_logits": self.ctc_head(h),  # (B, T, 35)
+            "tap_logits": self.tap_head(h).squeeze(-1),  # (B, T)
+            "finger_logits": self.finger_head(h),  # (B, T, 10)
+            "key_logits": self.key_head(h),  # (B, T, 34)
         }
 
     def step(
         self,
-        feature_frame: torch.Tensor,
+        feat_t: torch.Tensor,
         state: ConformerStreamState,
     ) -> tuple[dict[str, torch.Tensor], ConformerStreamState]:
-        """Run single frame `(B, 459)` or `(B, 1, 459)` with exact causal streaming parity."""
-        if feature_frame.ndim == 2:
-            feature_frame = feature_frame.unsqueeze(1)
-        x = self.in_proj(self.in_norm(feature_frame))
-        new_k_list: list[torch.Tensor] = []
-        new_v_list: list[torch.Tensor] = []
-        new_c_list: list[torch.Tensor] = []
-        for i, block in enumerate(self.blocks):
-            x, nk, nv, nc = block.step(
-                x,
-                state.k_cache[i],
-                state.v_cache[i],
-                state.conv_cache[i],
+        """Strictly causal single-frame step on `(B, input_dim)`."""
+        h = self.in_proj(feat_t)
+        new_conv: list[torch.Tensor] = []
+        new_k: list[torch.Tensor] = []
+        new_v: list[torch.Tensor] = []
+        for i, blk in enumerate(self.blocks):
+            h, c_i, k_i, v_i = blk.step(
+                h, state.conv_caches[i], state.k_caches[i], state.v_caches[i]
             )
-            new_k_list.append(nk)
-            new_v_list.append(nv)
-            new_c_list.append(nc)
-
-        out = {
-            "ctc_logits": self.ctc_head(x[:, 0]),
-            "tap_logits": self.tap_head(x[:, 0]).squeeze(-1),
-            "finger_logits": self.finger_head(x[:, 0]),
-            "key_logits": self.key_head(x[:, 0]),
+            new_conv.append(c_i)
+            new_k.append(k_i)
+            new_v.append(v_i)
+        outputs = {
+            "ctc_logits": self.ctc_head(h),
+            "tap_logits": self.tap_head(h).squeeze(-1),
+            "finger_logits": self.finger_head(h),
+            "key_logits": self.key_head(h),
         }
-        return out, ConformerStreamState(
-            k_cache=new_k_list,
-            v_cache=new_v_list,
-            conv_cache=new_c_list,
-        )
+        return outputs, ConformerStreamState(conv_caches=new_conv, k_caches=new_k, v_caches=new_v)
 
 
 def compute_multitask_loss(
     outputs: dict[str, torch.Tensor],
     batch: dict[str, torch.Tensor],
     *,
+    tap_pos_weight: float = 2.0,
     w_ctc: float = 1.0,
-    w_tap: float = 2.0,
-    w_finger: float = 0.75,
-    w_key: float = 0.75,
-    tap_pos_weight: float = 6.0,
+    w_tap: float = 1.5,
+    w_finger: float = 1.25,
+    w_key: float = 1.25,
 ) -> tuple[torch.Tensor, dict[str, float]]:
-    """Compute joint CTC + weighted tap BCE + finger CE + key CE loss."""
-    ctc_logits = outputs["ctc_logits"]
-    tap_logits = outputs["tap_logits"]
-    finger_logits = outputs["finger_logits"]
-    key_logits = outputs["key_logits"]
+    """Compute joint CTC + weighted tap BCE + finger CE + keystroke CE loss."""
+    feat_lens = batch["lengths"]
+    tap_targets = batch["tap_targets"]
+    finger_targets = batch["finger_targets"]
+    key_targets = batch["key_targets"]
+    ctc_targets = batch["ctc_targets"]
+    ctc_target_lens = batch["ctc_lengths"]
 
-    lengths = batch["lengths"]
-    bsz, max_t, _ = ctc_logits.shape
-    mask = torch.arange(max_t, device=ctc_logits.device)[None, :] < lengths[:, None]
+    bsz, max_t = tap_targets.shape
+    device = tap_targets.device
+    frame_mask = torch.arange(max_t, device=device).unsqueeze(0) < feat_lens.unsqueeze(1)
 
-    # 1. CTC loss (skip if batch has zero events, e.g., pure idle)
-    ctc_lengths = batch["ctc_lengths"]
-    non_empty = ctc_lengths > 0
-    if non_empty.any():
-        log_probs = F.log_softmax(ctc_logits[non_empty].float(), dim=-1).transpose(0, 1)
+    # 1. CTC loss (computed in float32 for numerical stability under bf16 autocast)
+    ctc_loss = torch.zeros((), device=device, dtype=torch.float32)
+    valid_ctc = ctc_target_lens > 0
+    if bool(valid_ctc.any()):
+        log_probs = F.log_softmax(outputs["ctc_logits"][valid_ctc].float(), dim=-1).transpose(0, 1)
+        in_lens = feat_lens[valid_ctc]
+        tgt_lens = ctc_target_lens[valid_ctc]
+        if ctc_targets.dim() == 1:
+            # Already flat concatenated targets matching ctc_target_lens > 0
+            flat_targets = ctc_targets
+        else:
+            rows = [
+                ctc_targets[idx, : int(ctc_target_lens[idx].item())]
+                for idx in torch.nonzero(valid_ctc, as_tuple=False).squeeze(-1).tolist()
+            ]
+            flat_targets = torch.cat(rows, dim=0)
         ctc_loss = F.ctc_loss(
             log_probs,
-            batch["ctc_targets"],
-            lengths[non_empty],
-            ctc_lengths[non_empty],
+            flat_targets,
+            in_lens,
+            tgt_lens,
             blank=0,
             reduction="mean",
             zero_infinity=True,
         )
-    else:
-        ctc_loss = ctc_logits.sum() * 0.0
 
-    # 2. Weighted BCE tap peak detection loss
-    tap_targets = batch["tap_targets"]
-    pos_w = torch.tensor(tap_pos_weight, device=tap_logits.device, dtype=tap_logits.dtype)
-    bce_raw = F.binary_cross_entropy_with_logits(
-        tap_logits.float(),
+    # 2. Tap peak detection loss (weighted BCE over valid frames)
+    pos_w = torch.tensor(tap_pos_weight, device=device, dtype=torch.float32)
+    tap_bce = F.binary_cross_entropy_with_logits(
+        outputs["tap_logits"].float(),
         tap_targets.float(),
-        pos_weight=pos_w.float(),
+        pos_weight=pos_w,
         reduction="none",
     )
-    tap_loss = (bce_raw * mask.float()).sum() / mask.float().sum().clamp_min(1.0)
+    tap_loss = (tap_bce * frame_mask.float()).sum() / frame_mask.float().sum().clamp(min=1.0)
 
-    # 3. 10-finger cross-entropy near tap peaks
-    finger_targets = batch["finger_targets"]
-    if (finger_targets != -100).any():
-        finger_loss = F.cross_entropy(
-            finger_logits.reshape(-1, NUM_FINGERS).float(),
-            finger_targets.reshape(-1),
-            ignore_index=-100,
-        )
+    # 3. 10-finger classification CE (only near tap peaks; ignore_index=-100)
+    f_flat = outputs["finger_logits"].float().reshape(-1, outputs["finger_logits"].shape[-1])
+    ft_flat = finger_targets.reshape(-1)
+    if bool((ft_flat != -100).any()):
+        finger_loss = F.cross_entropy(f_flat, ft_flat, ignore_index=-100)
     else:
-        finger_loss = finger_logits.sum() * 0.0
+        finger_loss = torch.zeros((), device=device, dtype=torch.float32)
 
-    # 4. 34-class stroke character cross-entropy near tap peaks
-    key_targets = batch["key_targets"]
-    if (key_targets != -100).any():
-        key_loss = F.cross_entropy(
-            key_logits.reshape(-1, NUM_KEY_CLASSES).float(),
-            key_targets.reshape(-1),
-            ignore_index=-100,
-        )
+    # 4. Stroke character classification CE (only near tap peaks; ignore_index=-100)
+    k_flat = outputs["key_logits"].float().reshape(-1, outputs["key_logits"].shape[-1])
+    kt_flat = key_targets.reshape(-1)
+    if bool((kt_flat != -100).any()):
+        key_loss = F.cross_entropy(k_flat, kt_flat, ignore_index=-100)
     else:
-        key_loss = key_logits.sum() * 0.0
+        key_loss = torch.zeros((), device=device, dtype=torch.float32)
 
     total = w_ctc * ctc_loss + w_tap * tap_loss + w_finger * finger_loss + w_key * key_loss
     metrics = {
         "loss": float(total.detach().item()),
-        "ctc": float(ctc_loss.detach().item()),
-        "tap": float(tap_loss.detach().item()),
-        "finger": float(finger_loss.detach().item()),
-        "key": float(key_loss.detach().item()),
+        "ctc_loss": float(ctc_loss.detach().item()),
+        "tap_loss": float(tap_loss.detach().item()),
+        "finger_loss": float(finger_loss.detach().item()),
+        "key_loss": float(key_loss.detach().item()),
     }
     return total, metrics
