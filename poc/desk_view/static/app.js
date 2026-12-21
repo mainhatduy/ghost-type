@@ -37,13 +37,18 @@ const els = {
 
 const ctx = els.canvas.getContext("2d");
 
+const WS_RECONNECT_MS = 1500;
+
 const state = {
   running: false,
   flipH: false,
   flipV: false,
+  userPickedCamera: false,
+  autoSwitchedToDeskView: false,
   stream: null,
   landmarker: null,
   ws: null,
+  reconnectTimer: null,
   rafId: null,
   lastVideoTime: -1,
   lastHands: [],
@@ -75,6 +80,24 @@ function updateHandsReadout(count) {
   els.statusHands.textContent = `${count} ${count === 1 ? "hand" : "hands"}`;
 }
 
+function getAspectRatio() {
+  if (els.canvas.width > 0 && els.canvas.height > 0) {
+    return els.canvas.width / els.canvas.height;
+  }
+  return 16.0 / 9.0;
+}
+
+function getActiveDeviceId(stream) {
+  if (!stream) {
+    return "";
+  }
+  const track = stream.getVideoTracks()[0];
+  if (!track || typeof track.getSettings !== "function") {
+    return "";
+  }
+  return track.getSettings().deviceId || "";
+}
+
 function transformPoint(pt) {
   return {
     x: state.flipH ? 1.0 - pt.x : pt.x,
@@ -87,13 +110,49 @@ function transformHand(hand) {
   return hand.map(transformPoint);
 }
 
+function transformWorldPoint(pt) {
+  return {
+    x: state.flipH ? -pt.x : pt.x,
+    y: state.flipV ? -pt.y : pt.y,
+    z: pt.z ?? 0.0,
+  };
+}
+
+function transformWorldHand(hand) {
+  return hand.map(transformWorldPoint);
+}
+
+function swapHandednessLabel(label) {
+  if (!state.flipH) {
+    return label;
+  }
+  if (/left/i.test(label)) {
+    return "Right";
+  }
+  if (/right/i.test(label)) {
+    return "Left";
+  }
+  return label;
+}
+
 function connectWebSocket() {
+  if (state.reconnectTimer !== null) {
+    window.clearTimeout(state.reconnectTimer);
+    state.reconnectTimer = null;
+  }
   const proto = window.location.protocol === "https:" ? "wss" : "ws";
   const url = `${proto}://${window.location.host}/ws`;
   const ws = new WebSocket(url);
 
   ws.addEventListener("open", () => {
+    if (state.reconnectTimer !== null) {
+      window.clearTimeout(state.reconnectTimer);
+      state.reconnectTimer = null;
+    }
     setStatusState(state.running ? "running" : "ready");
+    if (state.running) {
+      sendWs({ type: "config", config: { aspect_ratio: getAspectRatio() } });
+    }
   });
 
   ws.addEventListener("message", (event) => {
@@ -142,7 +201,13 @@ function connectWebSocket() {
   ws.addEventListener("close", () => {
     if (state.ws === ws) {
       state.ws = null;
-      setStatusState("ws closed");
+      setStatusState("reconnecting");
+      if (state.reconnectTimer === null) {
+        state.reconnectTimer = window.setTimeout(() => {
+          state.reconnectTimer = null;
+          connectWebSocket();
+        }, WS_RECONNECT_MS);
+      }
     }
   });
 
@@ -155,9 +220,9 @@ function sendWs(payload) {
   }
 }
 
-async function listCameras() {
+async function listCameras(activeDeviceId = "") {
   if (!navigator.mediaDevices || !navigator.mediaDevices.enumerateDevices) {
-    return;
+    return { preferredDeskViewId: "" };
   }
   const devices = await navigator.mediaDevices.enumerateDevices();
   const videoDevices = devices.filter((d) => d.kind === "videoinput");
@@ -170,25 +235,29 @@ async function listCameras() {
     opt.value = "";
     opt.textContent = "No camera found";
     els.cameraSelect.appendChild(opt);
-    return;
+    return { preferredDeskViewId: "" };
   }
 
-  let preferredId = "";
+  let preferredDeskViewId = "";
   videoDevices.forEach((device, idx) => {
     const opt = document.createElement("option");
     opt.value = device.deviceId;
     opt.textContent = device.label || `Camera ${idx + 1}`;
     els.cameraSelect.appendChild(opt);
-    if (!preferredId && /desk\s*view/i.test(opt.textContent)) {
-      preferredId = device.deviceId;
+    if (!preferredDeskViewId && /desk\s*view/i.test(opt.textContent)) {
+      preferredDeskViewId = device.deviceId;
     }
   });
 
-  if (preferredId && !current) {
-    els.cameraSelect.value = preferredId;
+  if (activeDeviceId && videoDevices.some((d) => d.deviceId === activeDeviceId)) {
+    els.cameraSelect.value = activeDeviceId;
+  } else if (preferredDeskViewId && !state.userPickedCamera) {
+    els.cameraSelect.value = preferredDeskViewId;
   } else if (current && videoDevices.some((d) => d.deviceId === current)) {
     els.cameraSelect.value = current;
   }
+
+  return { preferredDeskViewId };
 }
 
 async function loadLandmarker() {
@@ -252,11 +321,14 @@ async function startCamera() {
   }
 
   const selectedId = els.cameraSelect.value;
+  const baseVideo = {
+    width: { ideal: 1280 },
+    height: { ideal: 720 },
+    frameRate: { ideal: 60 },
+  };
   const constraints = {
     audio: false,
-    video: selectedId
-      ? { deviceId: { exact: selectedId }, width: { ideal: 1280 }, height: { ideal: 720 } }
-      : { width: { ideal: 1280 }, height: { ideal: 720 } },
+    video: selectedId ? { ...baseVideo, deviceId: { exact: selectedId } } : baseVideo,
   };
 
   let stream;
@@ -268,12 +340,28 @@ async function startCamera() {
     return;
   }
 
+  const activeDeviceId = getActiveDeviceId(stream);
+  const { preferredDeskViewId } = await listCameras(activeDeviceId);
+
+  // After first permission grant, switch once to "Desk View" if user did not pick a camera.
+  if (
+    !state.userPickedCamera &&
+    !state.autoSwitchedToDeskView &&
+    preferredDeskViewId &&
+    preferredDeskViewId !== activeDeviceId
+  ) {
+    state.autoSwitchedToDeskView = true;
+    for (const track of stream.getTracks()) {
+      track.stop();
+    }
+    els.cameraSelect.value = preferredDeskViewId;
+    await startCamera();
+    return;
+  }
+
   state.stream = stream;
   els.video.srcObject = stream;
   await els.video.play();
-
-  // Refresh labels now that permission is granted and auto-prefer Desk View if present.
-  await listCameras();
 
   const width = els.video.videoWidth || 1280;
   const height = els.video.videoHeight || 720;
@@ -289,6 +377,8 @@ async function startCamera() {
 
   if (!state.ws) {
     connectWebSocket();
+  } else {
+    sendWs({ type: "config", config: { aspect_ratio: getAspectRatio() } });
   }
   loop();
 }
@@ -339,7 +429,7 @@ function drawKeyboardOverlay(w, h, now) {
 
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
-  const fontSize = Math.max(12, Math.round((state.overlay.pitch || 0.064) * w * 0.28));
+  const fontSize = Math.max(12, Math.round((state.overlay.pitch || 0.09) * h * 0.3));
   ctx.font = `600 ${fontSize}px ui-monospace, "SF Mono", Menlo, monospace`;
 
   for (const key of state.overlay.keys) {
@@ -444,9 +534,9 @@ function loop() {
 
     const rawHands = result.landmarks || [];
     const transformedHands = rawHands.map(transformHand);
-    const transformedWorld = (result.worldLandmarks || []).map(transformHand);
-    const handedness = (result.handedness || []).map(
-      (cats) => (cats && cats[0] && cats[0].categoryName) || ""
+    const transformedWorld = (result.worldLandmarks || []).map(transformWorldHand);
+    const handedness = (result.handedness || []).map((cats) =>
+      swapHandednessLabel((cats && cats[0] && cats[0].categoryName) || "")
     );
 
     state.lastHands = transformedHands;
@@ -520,6 +610,7 @@ function startCalibrationCountdown() {
       type: "calibrate",
       f_xy: [tips[0].x, tips[0].y],
       j_xy: [tips[1].x, tips[1].y],
+      aspect_ratio: getAspectRatio(),
     });
   }, 1000);
 }
@@ -531,6 +622,7 @@ function bindEvents() {
   });
 
   els.cameraSelect.addEventListener("change", () => {
+    state.userPickedCamera = true;
     if (state.running) {
       stopCamera();
       startCamera();
@@ -542,12 +634,14 @@ function bindEvents() {
   els.flipHBtn.addEventListener("click", () => {
     state.flipH = !state.flipH;
     els.flipHBtn.setAttribute("aria-pressed", String(state.flipH));
+    sendWs({ type: "reset" });
     drawFrame();
   });
 
   els.flipVBtn.addEventListener("click", () => {
     state.flipV = !state.flipV;
     els.flipVBtn.setAttribute("aria-pressed", String(state.flipV));
+    sendWs({ type: "reset" });
     drawFrame();
   });
 

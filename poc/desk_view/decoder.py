@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import math
 import time
-from dataclasses import dataclass
+from collections import deque
+from dataclasses import dataclass, field
 from typing import Any, Protocol
 
 from poc.desk_view.calibration import KeyboardCalibration
@@ -59,6 +60,7 @@ class BaseDecoder(Protocol):
         self,
         f_xy: tuple[float, float] | None = None,
         j_xy: tuple[float, float] | None = None,
+        aspect_ratio: float | None = None,
     ) -> dict[str, Any]: ...
 
     def update_config(self, config: dict[str, Any]) -> dict[str, Any]: ...
@@ -72,6 +74,9 @@ class BaseDecoder(Protocol):
     def get_state(self) -> dict[str, Any]: ...
 
 
+_ROLLING_WINDOW_MS: float = 120.0
+
+
 @dataclass
 class _FingerHistory:
     ratio: float
@@ -79,7 +84,11 @@ class _FingerHistory:
     x: float
     y: float
     timestamp_ms: float
+    window: deque[tuple[float, float, float]] = field(default_factory=deque)
     last_tap_ms: float = -1e9
+    needs_rebound: bool = False
+    tap_ratio: float = 0.0
+    tap_rel_z: float = 0.0
 
 
 def _parse_point(raw: Any) -> tuple[float, float, float] | None:
@@ -162,20 +171,14 @@ def _extract_hands(
     if not parsed:
         return []
 
-    # Stabilize handedness when 2 hands are present: if labels are missing or duplicated,
-    # assign leftmost wrist -> "left" and rightmost wrist -> "right".
+    # Always sort two hands by leftmost WRIST x to avoid dorsal-hand handedness flicker
+    # swapping finger histories in top-down Desk View.
     parsed = parsed[:2]
     if len(parsed) == 2:
-        l0, l1 = parsed[0][0], parsed[1][0]
-        if l0 == l1 or l0 is None or l1 is None:
-            parsed.sort(key=lambda item: item[1][WRIST][0])
-            return [
-                ("left", parsed[0][1], parsed[0][2]),
-                ("right", parsed[1][1], parsed[1][2]),
-            ]
+        parsed.sort(key=lambda item: item[1][WRIST][0])
         return [
-            (l0, parsed[0][1], parsed[0][2]),
-            (l1, parsed[1][1], parsed[1][2]),
+            ("left", parsed[0][1], parsed[0][2]),
+            ("right", parsed[1][1], parsed[1][2]),
         ]
 
     # Single hand present
@@ -279,22 +282,28 @@ class DeskViewGeometricDecoder:
         events: list[TapEvent] = []
         active_index_tips: dict[str, tuple[float, float]] = {}
 
+        ar = self.calibration.aspect_ratio
+        rebound_threshold = max(0.04, threshold * 0.45)
+
         for slot, lm, world_lm in hands:
             wrist = lm[WRIST]
             mid_mcp = lm[MIDDLE_MCP]
-            palm_scale = math.hypot(wrist[0] - mid_mcp[0], wrist[1] - mid_mcp[1])
+            palm_scale = math.hypot((wrist[0] - mid_mcp[0]) * ar, wrist[1] - mid_mcp[1])
             if palm_scale < 1e-4 or not math.isfinite(palm_scale):
                 continue
 
             # Track latest index fingertips for live 2-finger F & J calibration.
             active_index_tips[slot] = (lm[INDEX_TIP][0], lm[INDEX_TIP][1])
 
-            depth_lm = world_lm if world_lm is not None else lm
-            # Normalize z impulse relative to palm width in depth frame when world_landmarks exist.
-            depth_scale = math.hypot(
-                depth_lm[WRIST][0] - depth_lm[MIDDLE_MCP][0],
-                depth_lm[WRIST][1] - depth_lm[MIDDLE_MCP][1],
-            )
+            if world_lm is not None:
+                depth_lm = world_lm
+                depth_scale = math.hypot(
+                    depth_lm[WRIST][0] - depth_lm[MIDDLE_MCP][0],
+                    depth_lm[WRIST][1] - depth_lm[MIDDLE_MCP][1],
+                )
+            else:
+                depth_lm = lm
+                depth_scale = palm_scale
             if depth_scale < 1e-4 or not math.isfinite(depth_scale):
                 depth_scale = palm_scale
 
@@ -303,51 +312,72 @@ class DeskViewGeometricDecoder:
                 tip = lm[tip_idx]
                 mcp = lm[mcp_idx]
 
-                # 1. 2D flexion / foreshortening ratio (MCP -> TIP normalized by palm scale).
-                ratio = math.hypot(tip[0] - mcp[0], tip[1] - mcp[1]) / palm_scale
+                # 1. 2D flexion / foreshortening ratio in isotropic coords.
+                ratio = math.hypot((tip[0] - mcp[0]) * ar, tip[1] - mcp[1]) / palm_scale
                 # 2. Relative z offset to palm plane.
                 rel_z = _palm_plane_rel_z(depth_lm, tip_idx) / depth_scale
 
                 key = (slot, tip_idx)
-                prev = self._history.get(key)
-                if prev is None:
+                hist = self._history.get(key)
+                if hist is None:
                     self._history[key] = _FingerHistory(
                         ratio=ratio,
                         rel_z=rel_z,
                         x=tip[0],
                         y=tip[1],
                         timestamp_ms=ts_ms,
+                        window=deque([(ts_ms, ratio, rel_z)]),
                     )
                     continue
 
-                dt_ms = ts_ms - prev.timestamp_ms
+                dt_ms = ts_ms - hist.timestamp_ms
                 if dt_ms <= 0.0:
                     continue
                 dt_s = max(dt_ms / 1000.0, 1e-3)
 
-                # Kinematic tap signals:
-                # - Flexion / foreshortening drop (positive when finger curls/foreshortens downward)
-                flex_drop = max(0.0, prev.ratio - ratio)
-                # - Downward z impulse relative to palm plane
-                z_impulse = max(0.0, rel_z - prev.rel_z)
-                combined_score = flex_drop + 0.9 * z_impulse
+                # Prune samples older than the 120 ms rolling window.
+                while hist.window and (ts_ms - hist.window[0][0]) > _ROLLING_WINDOW_MS:
+                    hist.window.popleft()
+
+                # Require rebound after a tap before arming the next tap.
+                if hist.needs_rebound:
+                    rebounded = (ratio - hist.tap_ratio) >= rebound_threshold or (
+                        hist.tap_rel_z - rel_z
+                    ) >= rebound_threshold
+                    if rebounded:
+                        hist.needs_rebound = False
+
+                if hist.window:
+                    max_ratio = max(sample_ratio for _, sample_ratio, _ in hist.window)
+                    min_rel_z = min(sample_z for _, _, sample_z in hist.window)
+                    flex_drop = max(0.0, max_ratio - ratio)
+                    z_impulse = max(0.0, rel_z - min_rel_z)
+                    combined_score = flex_drop + 0.9 * z_impulse
+                else:
+                    combined_score = 0.0
 
                 # Suppress false taps during fast lateral hand/finger travel.
-                lateral_dist = math.hypot(tip[0] - prev.x, tip[1] - prev.y) / palm_scale
+                lateral_dist = math.hypot((tip[0] - hist.x) * ar, tip[1] - hist.y) / palm_scale
                 lateral_speed = lateral_dist / dt_s
 
-                in_cooldown = (ts_ms - prev.last_tap_ms) < self.cooldown_ms
+                in_cooldown = (ts_ms - hist.last_tap_ms) < self.cooldown_ms
 
-                last_tap_ms = prev.last_tap_ms
+                fired = False
                 if (
                     not in_cooldown
+                    and not hist.needs_rebound
                     and lateral_speed <= self.max_lateral_speed
                     and combined_score >= threshold
                 ):
                     token = self._map_tap_token(tip_idx, tip[0], tip[1])
                     if token is not None:
                         self._apply_token(token)
-                        last_tap_ms = ts_ms
+                        hist.last_tap_ms = ts_ms
+                        hist.needs_rebound = True
+                        hist.tap_ratio = ratio
+                        hist.tap_rel_z = rel_z
+                        hist.window.clear()
+                        fired = True
                         events.append(
                             TapEvent(
                                 token=token,
@@ -360,14 +390,13 @@ class DeskViewGeometricDecoder:
                             )
                         )
 
-                self._history[key] = _FingerHistory(
-                    ratio=ratio,
-                    rel_z=rel_z,
-                    x=tip[0],
-                    y=tip[1],
-                    timestamp_ms=ts_ms,
-                    last_tap_ms=last_tap_ms,
-                )
+                hist.ratio = ratio
+                hist.rel_z = rel_z
+                hist.x = tip[0]
+                hist.y = tip[1]
+                hist.timestamp_ms = ts_ms
+                if not fired:
+                    hist.window.append((ts_ms, ratio, rel_z))
 
         if active_index_tips:
             self._last_index_tips.update(active_index_tips)
@@ -377,6 +406,7 @@ class DeskViewGeometricDecoder:
         self,
         f_xy: tuple[float, float] | None = None,
         j_xy: tuple[float, float] | None = None,
+        aspect_ratio: float | None = None,
     ) -> dict[str, Any]:
         """Calibrate keyboard from explicit (F, J) coordinates or latest live index fingertips."""
         if f_xy is None or j_xy is None:
@@ -387,7 +417,8 @@ class DeskViewGeometricDecoder:
             # Sort left-to-right so swapped labels never invert the keyboard.
             f_xy, j_xy = sorted((left_tip, right_tip), key=lambda pt: pt[0])
 
-        self.calibration = KeyboardCalibration.from_home_keys(f_xy, j_xy)
+        ar = aspect_ratio if aspect_ratio is not None else self.calibration.aspect_ratio
+        self.calibration = KeyboardCalibration.from_home_keys(f_xy, j_xy, aspect_ratio=ar)
         return self.calibration.export_overlay()
 
     def update_config(self, config: dict[str, Any]) -> dict[str, Any]:
@@ -404,6 +435,10 @@ class DeskViewGeometricDecoder:
             val = float(config["max_lateral_speed"])
             if math.isfinite(val):
                 self.max_lateral_speed = max(val, 0.1)
+        if "aspect_ratio" in config:
+            val = float(config["aspect_ratio"])
+            if math.isfinite(val) and val > 0.0:
+                self.calibration = self.calibration.with_aspect_ratio(val)
         return self.get_config()
 
     def get_config(self) -> dict[str, Any]:
@@ -411,6 +446,7 @@ class DeskViewGeometricDecoder:
             "sensitivity": round(self.sensitivity, 3),
             "cooldown_ms": round(self.cooldown_ms, 1),
             "max_lateral_speed": round(self.max_lateral_speed, 2),
+            "aspect_ratio": round(self.calibration.aspect_ratio, 5),
         }
 
     def clear_text(self) -> str:

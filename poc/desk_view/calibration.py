@@ -78,25 +78,39 @@ KEY_SPECS: tuple[KeySpec, ...] = _build_key_specs()
 KEY_SPEC_MAP: dict[str, KeySpec] = {spec.token: spec for spec in KEY_SPECS}
 
 
+def _validate_aspect_ratio(aspect_ratio: float) -> float:
+    ar = float(aspect_ratio)
+    if not math.isfinite(ar) or ar <= 0.0:
+        raise ValueError(f"aspect_ratio must be a finite positive number, got {aspect_ratio!r}")
+    return ar
+
+
 @dataclass(frozen=True)
 class KeyboardCalibration:
-    """Rigid 2D similarity transform mapping normalized camera coords <-> keyboard pitch space."""
+    """Rigid 2D similarity transform in isotropic camera coordinates <-> keyboard pitch space.
+
+    Normalized image coordinates (x, y) are converted to isotropic (x * aspect_ratio, y)
+    so keys remain square and un-sheared under rotation on non-square frames (e.g. 16:9).
+    """
 
     center_x: float
     center_y: float
     angle: float  # radians, +angle rotates +x axis toward +y (clockwise in image coords)
-    pitch: float  # normalized camera distance per key width
+    pitch: float  # isotropic (y-normalized) distance per key width
     calibrated: bool = False
+    aspect_ratio: float = 16.0 / 9.0
 
     @classmethod
-    def default(cls) -> KeyboardCalibration:
+    def default(cls, aspect_ratio: float = 16.0 / 9.0) -> KeyboardCalibration:
         """Default centered keyboard rectangle in normalized [0, 1] camera coordinates."""
+        ar = _validate_aspect_ratio(aspect_ratio)
         return cls(
-            center_x=0.47,
+            center_x=0.46,
             center_y=0.58,
             angle=0.0,
-            pitch=0.064,
+            pitch=0.09,
             calibrated=False,
+            aspect_ratio=ar,
         )
 
     @classmethod
@@ -104,17 +118,22 @@ class KeyboardCalibration:
         cls,
         f_xy: tuple[float, float],
         j_xy: tuple[float, float],
+        *,
+        aspect_ratio: float = 16.0 / 9.0,
     ) -> KeyboardCalibration:
         """Calibrate center, rotation angle, and key pitch from F and J fingertips.
 
-        Distance between F and J equals 3 key widths.
+        Distance between F and J equals 3 key widths in isotropic pixel space.
         """
+        ar = _validate_aspect_ratio(aspect_ratio)
         fx, fy = float(f_xy[0]), float(f_xy[1])
         jx, jy = float(j_xy[0]), float(j_xy[1])
         if not all(math.isfinite(v) for v in (fx, fy, jx, jy)):
             raise ValueError("Calibration coordinates must be finite numbers.")
 
-        dx = jx - fx
+        fx_iso = fx * ar
+        jx_iso = jx * ar
+        dx = jx_iso - fx_iso
         dy = jy - fy
         dist = math.hypot(dx, dy)
         if dist < 1e-4:
@@ -122,27 +141,40 @@ class KeyboardCalibration:
 
         pitch = dist / HOME_FJ_DISTANCE_PITCHES
         angle = math.atan2(dy, dx)
-        mid_x = 0.5 * (fx + jx)
+        mid_x_iso = 0.5 * (fx_iso + jx_iso)
         mid_y = 0.5 * (fy + jy)
 
         # Home midpoint in pitch space is (HOME_MID_X, HOME_MID_Y).
         # Shift back along rotated pitch axes to recover keyboard origin (0, 0).
         cos_a = math.cos(angle)
         sin_a = math.sin(angle)
-        center_x = mid_x - pitch * (HOME_MID_X * cos_a - HOME_MID_Y * sin_a)
+        center_x_iso = mid_x_iso - pitch * (HOME_MID_X * cos_a - HOME_MID_Y * sin_a)
         center_y = mid_y - pitch * (HOME_MID_X * sin_a + HOME_MID_Y * cos_a)
 
         return cls(
-            center_x=center_x,
+            center_x=center_x_iso / ar,
             center_y=center_y,
             angle=angle,
             pitch=pitch,
             calibrated=True,
+            aspect_ratio=ar,
+        )
+
+    def with_aspect_ratio(self, aspect_ratio: float) -> KeyboardCalibration:
+        """Return a copy of this calibration using a new aspect ratio."""
+        ar = _validate_aspect_ratio(aspect_ratio)
+        return KeyboardCalibration(
+            center_x=self.center_x,
+            center_y=self.center_y,
+            angle=self.angle,
+            pitch=self.pitch,
+            calibrated=self.calibrated,
+            aspect_ratio=ar,
         )
 
     def world_to_keyboard(self, x: float, y: float) -> tuple[float, float]:
         """Project normalized camera (x, y) into keyboard key-pitch coordinates (kx, ky)."""
-        dx = x - self.center_x
+        dx = (x - self.center_x) * self.aspect_ratio
         dy = y - self.center_y
         cos_a = math.cos(self.angle)
         sin_a = math.sin(self.angle)
@@ -155,9 +187,9 @@ class KeyboardCalibration:
         """Project keyboard key-pitch coordinates (kx, ky) into normalized camera (x, y)."""
         cos_a = math.cos(self.angle)
         sin_a = math.sin(self.angle)
-        x = self.center_x + self.pitch * (kx * cos_a - ky * sin_a)
+        x_iso = self.center_x * self.aspect_ratio + self.pitch * (kx * cos_a - ky * sin_a)
         y = self.center_y + self.pitch * (kx * sin_a + ky * cos_a)
-        return x, y
+        return x_iso / self.aspect_ratio, y
 
     def in_bounds(self, kx: float, ky: float) -> bool:
         """Return True if (kx, ky) lies inside the keyboard bounding box."""
@@ -208,6 +240,7 @@ class KeyboardCalibration:
             )
         return {
             "calibrated": self.calibrated,
+            "aspect_ratio": round(self.aspect_ratio, 5),
             "center": [round(self.center_x, 5), round(self.center_y, 5)],
             "angle": round(self.angle, 5),
             "pitch": round(self.pitch, 5),

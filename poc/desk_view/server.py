@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import urllib.error
 import urllib.request
@@ -62,6 +63,7 @@ def create_app(
 
     app = FastAPI(title="GhostType Desk View PoC", version="0.1.0")
     app.state.decoder = active_decoder
+    download_lock = asyncio.Lock()
 
     if STATIC_DIR.exists():
         app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
@@ -77,19 +79,21 @@ def create_app(
     @app.get("/assets/hand_landmarker.task")
     async def hand_landmarker_asset() -> Any:
         if not cache_path.exists() or cache_path.stat().st_size == 0:
-            try:
-                _download_model(model_url, cache_path)
-            except (urllib.error.URLError, OSError, RuntimeError, TimeoutError) as exc:
-                return JSONResponse(
-                    status_code=502,
-                    content={
-                        "error": (
-                            f"Failed to download hand_landmarker.task from {model_url}. "
-                            f"Check network access or place the file at {cache_path}. "
-                            f"Details: {exc}"
+            async with download_lock:
+                if not cache_path.exists() or cache_path.stat().st_size == 0:
+                    try:
+                        await asyncio.to_thread(_download_model, model_url, cache_path)
+                    except (urllib.error.URLError, OSError, RuntimeError, TimeoutError) as exc:
+                        return JSONResponse(
+                            status_code=502,
+                            content={
+                                "error": (
+                                    f"Failed to download hand_landmarker.task from {model_url}. "
+                                    f"Check network access or place the file at {cache_path}. "
+                                    f"Details: {exc}"
+                                )
+                            },
                         )
-                    },
-                )
         return FileResponse(
             cache_path,
             media_type="application/octet-stream",
@@ -131,9 +135,11 @@ def create_app(
                     try:
                         f_xy = _parse_xy(msg.get("f_xy"))
                         j_xy = _parse_xy(msg.get("j_xy"))
-                        active_decoder.calibrate(f_xy=f_xy, j_xy=j_xy)
+                        raw_ar = msg.get("aspect_ratio")
+                        aspect_ratio = float(raw_ar) if raw_ar is not None else None
+                        active_decoder.calibrate(f_xy=f_xy, j_xy=j_xy, aspect_ratio=aspect_ratio)
                         await ws.send_json({"type": "state", **active_decoder.get_state()})
-                    except ValueError as exc:
+                    except (ValueError, TypeError) as exc:
                         await ws.send_json({"type": "error", "error": str(exc)})
                 elif msg_type == "config":
                     cfg = msg.get("config") if isinstance(msg.get("config"), dict) else msg

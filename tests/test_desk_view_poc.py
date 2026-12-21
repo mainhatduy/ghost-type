@@ -74,26 +74,45 @@ def test_default_calibration_and_bounds() -> None:
 
 
 def test_rotated_and_scaled_fj_calibration() -> None:
+    ar = 16.0 / 9.0
     true_angle = math.radians(18.0)
-    true_pitch = 0.08
+    true_pitch = 0.09
     true_cal = KeyboardCalibration(
         center_x=0.52,
         center_y=0.55,
         angle=true_angle,
         pitch=true_pitch,
         calibrated=True,
+        aspect_ratio=ar,
     )
     f_xy = true_cal.keyboard_to_world(*HOME_F_PITCH)
     j_xy = true_cal.keyboard_to_world(*HOME_J_PITCH)
 
-    recovered = KeyboardCalibration.from_home_keys(f_xy, j_xy)
+    recovered = KeyboardCalibration.from_home_keys(f_xy, j_xy, aspect_ratio=ar)
     assert recovered.calibrated is True
+    assert recovered.aspect_ratio == pytest.approx(ar, abs=1e-5)
     assert recovered.pitch == pytest.approx(true_pitch, abs=1e-5)
     assert recovered.angle == pytest.approx(true_angle, abs=1e-5)
     assert recovered.center_x == pytest.approx(true_cal.center_x, abs=1e-5)
     assert recovered.center_y == pytest.approx(true_cal.center_y, abs=1e-5)
     assert recovered.locate_key(*f_xy) == "f"
     assert recovered.locate_key(*j_xy) == "j"
+
+    # Verify rotated 16:9 key polygons are square and orthogonal in pixel space (1280x720).
+    w_px, h_px = 1280.0, 720.0
+    overlay = recovered.export_overlay()
+    f_key = next(k for k in overlay["keys"] if k["token"] == "f")
+    pts = [(nx * w_px, ny * h_px) for nx, ny in f_key["polygon"]]
+    edge_lens = [
+        math.hypot(pts[(i + 1) % 4][0] - pts[i][0], pts[(i + 1) % 4][1] - pts[i][1])
+        for i in range(4)
+    ]
+    for length in edge_lens:
+        assert length == pytest.approx(edge_lens[0], rel=0.01)
+    v0 = (pts[1][0] - pts[0][0], pts[1][1] - pts[0][1])
+    v1 = (pts[2][0] - pts[1][0], pts[2][1] - pts[1][1])
+    dot = v0[0] * v1[0] + v0[1] * v1[1]
+    assert abs(dot) / (edge_lens[0] * edge_lens[1]) < 0.01
 
 
 def test_tap_detection_3d_z_and_flat_2d_flexion() -> None:
@@ -174,6 +193,38 @@ def test_end_to_end_word_typing_space_and_backspace() -> None:
     tap_at(cal.keyboard_to_world(1.75, 0.0))  # j
 
     assert dec.text == "hi j"
+
+
+def test_multiframe_gradual_tap_and_hold_no_retrigger() -> None:
+    cal = KeyboardCalibration.default()
+    f_xy = cal.keyboard_to_world(*HOME_F_PITCH)
+    # At sensitivity 0.55, threshold is 0.24 - 0.18 * 0.55 = 0.141.
+    dec = DeskViewGeometricDecoder(cal, sensitivity=0.55, cooldown_ms=160.0)
+
+    # 5 frames over ~80 ms (16 ms apart): each single-frame delta is 0.05 (< 0.141),
+    # but total rolling-window drop reaches 0.25 (>= 0.141).
+    ratios = [1.10, 1.05, 1.00, 0.95, 0.90, 0.85]
+    all_events = []
+    for idx, r in enumerate(ratios):
+        hand = _make_hand(tip_xy=f_xy, flex_ratio=r)
+        all_events.extend(
+            dec.decode({"timestamp_ms": idx * 16.0, "hands": [hand], "handedness": ["Left"]})
+        )
+    assert len(all_events) == 1
+    assert all_events[0].token == "f"
+
+    # Keep finger held down well past the 160 ms cooldown -> must NOT re-trigger.
+    held = _make_hand(tip_xy=f_xy, flex_ratio=0.85)
+    for ts in (120.0, 200.0, 280.0, 360.0, 440.0):
+        ev = dec.decode({"timestamp_ms": ts, "hands": [held], "handedness": ["Left"]})
+        assert ev == []
+
+    # Lift finger back up (rebound), then tap again -> must trigger cleanly.
+    lifted = _make_hand(tip_xy=f_xy, flex_ratio=1.10)
+    assert dec.decode({"timestamp_ms": 480.0, "hands": [lifted], "handedness": ["Left"]}) == []
+    tapped_again = dec.decode({"timestamp_ms": 510.0, "hands": [held], "handedness": ["Left"]})
+    assert len(tapped_again) == 1
+    assert tapped_again[0].token == "f"
 
 
 def test_server_http_ws_and_offline_model_error(tmp_path: Path) -> None:
