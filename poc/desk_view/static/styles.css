@@ -1,0 +1,238 @@
+:root {
+  color-scheme: dark;
+  --bg: #0f1115;
+  --surface: #171a21;
+  --surface-2: #1f242e;
+  --border: #2a313d;
+  --text: #e6ebf2;
+  --muted: #98a2b3;
+  --accent: #4f8cff;
+  --accent-hover: #6aa0ff;
+  --danger: #e05252;
+  --radius: 10px;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  height: 100%;
+  background: var(--bg);
+  color: var(--text);
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", sans-serif;
+}
+
+body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+}
+
+.mono {
+  font-family: ui-monospace, "SF Mono", Menlo, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 12px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.toolbar-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+select,
+.btn {
+  height: 32px;
+  padding: 0 11px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: 13px;
+  cursor: pointer;
+}
+
+select {
+  max-width: 240px;
+}
+
+.btn:hover,
+select:hover {
+  border-color: #3f4a5c;
+}
+
+.btn.primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+  font-weight: 600;
+}
+
+.btn.primary:hover {
+  background: var(--accent-hover);
+}
+
+.btn.toggle[aria-pressed="true"] {
+  background: #243b66;
+  border-color: var(--accent);
+  color: #dce9ff;
+}
+
+.btn.danger:hover {
+  border-color: var(--danger);
+  color: #ff9c9c;
+}
+
+.slider-control {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.slider-control input[type="range"] {
+  width: 92px;
+  accent-color: var(--accent);
+}
+
+.status-readout {
+  font-size: 12px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.status-readout .sep {
+  opacity: 0.45;
+  margin: 0 2px;
+}
+
+.error-banner {
+  padding: 8px 12px;
+  border-radius: 8px;
+  border: 1px solid rgba(224, 82, 82, 0.55);
+  background: rgba(224, 82, 82, 0.14);
+  color: #ffb8b8;
+  font-size: 13px;
+}
+
+.workspace {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.stage-panel {
+  flex: 1;
+  min-height: 280px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  overflow: hidden;
+  padding: 8px;
+}
+
+.canvas-wrap {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+#overlayCanvas {
+  max-width: 100%;
+  max-height: 100%;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  border-radius: 7px;
+  background: #090b0f;
+}
+
+.countdown-overlay {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(9, 11, 15, 0.35);
+  color: #fff;
+  font-size: 32px;
+  font-weight: 700;
+  text-shadow: 0 2px 14px rgba(0, 0, 0, 0.7);
+  pointer-events: none;
+}
+
+.text-panel {
+  display: flex;
+  align-items: stretch;
+  gap: 10px;
+  min-height: 120px;
+  max-height: 170px;
+}
+
+.typed-output {
+  flex: 1;
+  resize: none;
+  padding: 12px 14px;
+  border-radius: var(--radius);
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 24px;
+  line-height: 1.35;
+  font-family: ui-monospace, "SF Mono", Menlo, monospace;
+}
+
+.typed-output:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.text-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 108px;
+}
+
+.text-actions .btn {
+  flex: 1;
+  height: auto;
+}

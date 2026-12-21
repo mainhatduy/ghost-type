@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>GhostType — Desk View PoC</title>
+    <link rel="stylesheet" href="/static/styles.css" />
+  </head>
+  <body>
+    <header class="toolbar">
+      <div class="toolbar-group">
+        <label class="sr-only" for="cameraSelect">Camera</label>
+        <select id="cameraSelect" aria-label="Camera">
+          <option value="">Default camera</option>
+        </select>
+        <button id="toggleCamera" class="btn primary" type="button">Start</button>
+        <button id="calibrateBtn" class="btn" type="button">Calibrate (F &amp; J)</button>
+      </div>
+
+      <div class="toolbar-group">
+        <button id="flipHBtn" class="btn toggle" type="button" aria-pressed="false">Flip H</button>
+        <button id="flipVBtn" class="btn toggle" type="button" aria-pressed="false">Flip V</button>
+        <label class="slider-control" for="sensitivitySlider">
+          <span>Sens</span>
+          <input
+            id="sensitivitySlider"
+            type="range"
+            min="0.1"
+            max="1.0"
+            step="0.05"
+            value="0.55"
+          />
+          <span id="sensitivityValue" class="mono">0.55</span>
+        </label>
+      </div>
+
+      <div class="toolbar-group status-readout mono" aria-live="polite">
+        <span id="statusFps">0 FPS</span>
+        <span class="sep">·</span>
+        <span id="statusHands">0 hands</span>
+        <span class="sep">·</span>
+        <span id="statusState">idle</span>
+      </div>
+    </header>
+
+    <div id="errorBanner" class="error-banner" role="alert" hidden></div>
+
+    <main class="workspace">
+      <section class="stage-panel" aria-label="Desk View camera">
+        <div class="canvas-wrap">
+          <video id="cameraVideo" playsinline muted autoplay hidden></video>
+          <canvas id="overlayCanvas" width="1280" height="720"></canvas>
+          <div id="countdownOverlay" class="countdown-overlay" hidden></div>
+        </div>
+      </section>
+
+      <section class="text-panel" aria-label="Typed text">
+        <textarea
+          id="typedText"
+          class="typed-output"
+          placeholder="Typed text appears here…"
+          readonly
+        ></textarea>
+        <div class="text-actions">
+          <button id="copyBtn" class="btn" type="button">Copy</button>
+          <button id="backspaceBtn" class="btn" type="button">Backspace</button>
+          <button id="clearBtn" class="btn danger" type="button">Clear</button>
+        </div>
+      </section>
+    </main>
+
+    <script type="module" src="/static/app.js"></script>
+  </body>
+</html>

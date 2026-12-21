@@ -52,3 +52,13 @@ uv run pytest
 ```bash
 uv run python -m research.sim_v1.visualize --output outputs/sim_v1_sanity.png
 ```
+
+### 5. Run the MacBook Desk View Webcam PoC
+
+```bash
+uv run python -m poc.desk_view
+# or
+uv run ghosttype-poc --host 127.0.0.1 --port 8765
+```
+
+Pass `--no-open` to skip opening the browser automatically. On first launch, the server caches `hand_landmarker.task` at `~/.cache/ghost-type/hand_landmarker.task` and serves it from `/assets/hand_landmarker.task`.
