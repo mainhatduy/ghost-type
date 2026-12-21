@@ -1,14 +1,54 @@
 # GhostType
 
-## Overview
+GhostType is a Proof of Concept (PoC) research project for decoding continuous 60 FPS MediaPipe hand-landmark trajectories into English text across diverse typing styles.
 
-GhostType is a model research and development repository in initial setup. Full project details will follow after the owner completes `GOAL.md`.
+## Locked PoC Specification
+
+- **Data Policy:** 100% clean, self-generated synthetic data for the PoC. Any future external non-commercial datasets are tagged as PoC research only.
+- **Vocabulary:** English QWERTY (`a-z`, `space`, `backspace`, `. , ' ? ! -`).
+- **Input:** 60 FPS MediaPipe Hands landmarks — `(T, 2, 21, 3)` `(x, y, z)` coordinates + `(T, 2)` per-hand presence mask.
+- **Model Paradigm:** Foundation model over continuous hand landmarks with 3-level user adaptation (zero-shot, 1–2 sentence in-context calibration, lightweight per-user adapters).
+- **Evaluation:** Strictly persona-disjoint `train` / `val` / locked `test` splits; CER & WER stratified by style bucket (`10-finger`, `6-finger`, `4-finger`, `2-finger`); streaming latency `p50` / `p95`.
+
+See [GOAL.md](GOAL.md) for the full specification and phase roadmap.
 
 ## Repository Structure
 
-- `GOAL.md`: Project goals and specifications (pending completion).
-- `.agents/`: Modal skills and terminal logging rule.
+- `GOAL.md` — Locked PoC specification, evaluation protocol, and phase roadmap.
+- `research/sim_v1/` — Phase 1 deterministic 60 FPS kinematic simulator:
+  - `keyboard.py` — Physical-scale QWERTY layout, per-persona affine transforms, and slow spatial drift.
+  - `hand_model.py` — Canonical 21-joint MediaPipe left/right hand skeleton with palm-width scaling and exact-bone-length IK.
+  - `persona.py` — Procedural `TypingPersona` generator (`10-finger`, `8-finger`, `6-finger`, `4-finger`, `2-finger`) and biomechanical key planner.
+  - `kinematics.py` — Minimum-jerk 60 FPS trajectory generator with co-articulation, rollover, and idle posture.
+  - `noise.py` — Front-angled/elevated webcam projection, anisotropic `z` jitter, frame/landmark dropouts, and handedness flicker.
+  - `features.py` — Scale-normalized canonical hand-plane coordinates with velocity and acceleration derivatives.
+  - `dataset.py` — Persona-disjoint episode generator and `.npz` + JSON metadata exporter.
+  - `visualize.py` — Diagnostic comparison plot CLI (`outputs/sim_v1_sanity.png`).
+- `tests/test_sim_v1.py` — Unit tests and CPU throughput smoke benchmark.
 
-## Status
+## Quickstart
 
-The repository holds the initial setup and waits for research scaffolding.
+### 1. Environment Setup
+
+```bash
+uv sync
+```
+
+### 2. Lint and Format Checks
+
+```bash
+uv run ruff check .
+uv run ruff format --check .
+```
+
+### 3. Run Unit Tests and Throughput Smoke Benchmark
+
+```bash
+uv run pytest
+```
+
+### 4. Generate Simulator Diagnostic Plot
+
+```bash
+uv run python -m research.sim_v1.visualize --output outputs/sim_v1_sanity.png
+```
