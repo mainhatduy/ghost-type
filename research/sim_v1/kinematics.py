@@ -6,7 +6,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from research.sim_v1.hand_model import HandSkeleton
+from research.sim_v1.hand_model import BASE_EULER_L, BASE_EULER_R, HandSkeleton
 from research.sim_v1.persona import PlannedKeystroke, TypingPersona, finger_to_hand_digit
 
 
@@ -95,13 +95,10 @@ def simulate_trajectory(
     landmarks = np.zeros((num_frames, 2, 21, 3), dtype=np.float64)
     hand_present = np.ones((num_frames, 2), dtype=bool)
 
-    # Slight downward palm tilt toward keyboard
-    base_euler_L = np.array([-0.08, 0.04, -0.05], dtype=np.float64)
-    base_euler_R = np.array([-0.08, -0.04, 0.05], dtype=np.float64)
-
-    # Precompute hover offset per (hand, digit) from resting curl pose
-    hover_local_L = skel_L.solve_pose(np.zeros(3), base_euler_L)
-    hover_local_R = skel_R.solve_pose(np.zeros(3), base_euler_R)
+    # Precompute resting tip offsets per (hand, digit) from resting curl pose
+    hover_offsets_L = skel_L.resting_tip_offsets(BASE_EULER_L, curl=0.35)
+    hover_offsets_R = skel_R.resting_tip_offsets(BASE_EULER_R, curl=0.35)
+    antic = max(persona.anticipation_sec, 1e-4)
 
     for t_idx, t in enumerate(times):
         wL = _interpolate_wrist(float(t), ks_times, wrist_L_pts)
@@ -121,39 +118,68 @@ def simulate_trajectory(
                 continue
             hand, digit = finger_to_hand_digit(f_id)
             wrist_cur = wL if hand == 0 else wR
-            hover_tip_offset = (
-                hover_local_L[4 * digit + 4] if hand == 0 else hover_local_R[4 * digit + 4]
-            )
+            hover_tip_offset = hover_offsets_L[digit] if hand == 0 else hover_offsets_R[digit]
             hover_pos = wrist_cur + hover_tip_offset
+            hover_pos[2] = max(float(hover_pos[2]), persona.hover_height)
 
-            # Find active or upcoming/just-released event for this finger
             chosen_target: np.ndarray | None = None
-            for ev in f_events:
-                approach_start = ev.t_press - persona.anticipation_sec
-                retract_end = ev.t_release + persona.anticipation_sec
+            t_f = float(t)
 
-                if approach_start <= t < ev.t_press:
-                    # Co-articulated approach from hover to key surface
-                    s = minimum_jerk((t - approach_start) / max(persona.anticipation_sec, 1e-4))
-                    arc_z = 0.008 * np.sin(np.pi * s)
-                    pos = (1.0 - s) * hover_pos + s * ev.target_world
+            if t_f < f_events[0].t_press:
+                # Before first keystroke: approach from hover height
+                ev0 = f_events[0]
+                approach_start = ev0.t_press - antic
+                if t_f >= approach_start:
+                    s = minimum_jerk((t_f - approach_start) / antic)
+                    arc_z = 0.25 * persona.hover_height * np.sin(np.pi * s)
+                    pos = (1.0 - s) * hover_pos + s * ev0.target_world
                     pos[2] += arc_z
                     chosen_target = pos
-                    break
-                if ev.t_press <= t <= ev.t_release:
-                    # Key press contact with slight key travel dip (-2.5 mm)
-                    mid = 0.5 * (ev.t_press + ev.t_release)
-                    half = max(0.5 * (ev.t_release - ev.t_press), 1e-4)
-                    dip = -0.0025 * (1.0 - ((t - mid) / half) ** 2)
-                    pos = ev.target_world.copy()
-                    pos[2] += dip
-                    chosen_target = pos
-                    break
-                if ev.t_release < t <= retract_end:
-                    # Smooth retraction back to hover
-                    s = minimum_jerk((t - ev.t_release) / max(persona.anticipation_sec, 1e-4))
-                    chosen_target = (1.0 - s) * ev.target_world + s * hover_pos
-                    break
+            elif t_f > f_events[-1].t_release:
+                # After last keystroke: retract smoothly back to hover height
+                ev_last = f_events[-1]
+                retract_end = ev_last.t_release + antic
+                if t_f <= retract_end:
+                    s = minimum_jerk((t_f - ev_last.t_release) / antic)
+                    chosen_target = (1.0 - s) * ev_last.target_world + s * hover_pos
+            else:
+                for i, ev in enumerate(f_events):
+                    if ev.t_press <= t_f <= ev.t_release:
+                        # Key press contact with slight key travel dip (-2.5 mm)
+                        mid = 0.5 * (ev.t_press + ev.t_release)
+                        half = max(0.5 * (ev.t_release - ev.t_press), 1e-4)
+                        dip = -0.0025 * (1.0 - ((t_f - mid) / half) ** 2)
+                        pos = ev.target_world.copy()
+                        pos[2] += dip
+                        chosen_target = pos
+                        break
+
+                    if i + 1 < len(f_events):
+                        ev_next = f_events[i + 1]
+                        if ev.t_release < t_f < ev_next.t_press:
+                            gap = ev_next.t_press - ev.t_release
+                            if gap < 2.0 * antic:
+                                # Direct minimum-jerk lift arc between consecutive same-finger taps
+                                s = minimum_jerk((t_f - ev.t_release) / max(gap, 1e-4))
+                                pos = (1.0 - s) * ev.target_world + s * ev_next.target_world
+                                lift = max(
+                                    0.006,
+                                    persona.hover_height * min(1.0, gap / (2.0 * antic)),
+                                )
+                                pos[2] += lift * np.sin(np.pi * s)
+                                chosen_target = pos
+                            elif t_f <= ev.t_release + antic:
+                                # Retract back to hover
+                                s = minimum_jerk((t_f - ev.t_release) / antic)
+                                chosen_target = (1.0 - s) * ev.target_world + s * hover_pos
+                            elif t_f >= ev_next.t_press - antic:
+                                # Approach next key from hover
+                                s = minimum_jerk((t_f - (ev_next.t_press - antic)) / antic)
+                                arc_z = 0.25 * persona.hover_height * np.sin(np.pi * s)
+                                pos = (1.0 - s) * hover_pos + s * ev_next.target_world
+                                pos[2] += arc_z
+                                chosen_target = pos
+                            break
 
             if chosen_target is not None:
                 if hand == 0:
@@ -161,7 +187,7 @@ def simulate_trajectory(
                 else:
                     targets_R[digit] = chosen_target
 
-        landmarks[t_idx, 0] = skel_L.solve_pose(wL, base_euler_L, targets_L, curls_L)
-        landmarks[t_idx, 1] = skel_R.solve_pose(wR, base_euler_R, targets_R, curls_R)
+        landmarks[t_idx, 0] = skel_L.solve_pose(wL, BASE_EULER_L, targets_L, curls_L)
+        landmarks[t_idx, 1] = skel_R.solve_pose(wR, BASE_EULER_R, targets_R, curls_R)
 
     return landmarks, hand_present, events

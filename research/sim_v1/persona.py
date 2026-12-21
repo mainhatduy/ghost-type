@@ -6,6 +6,12 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from research.sim_v1.hand_model import (
+    BASE_EULER_L,
+    BASE_EULER_R,
+    HandSkeleton,
+    _euler_xyz_to_matrix,
+)
 from research.sim_v1.keyboard import (
     KEY_PITCH,
     KeyboardTransform,
@@ -52,9 +58,9 @@ _FINGER_HOME_CANONICAL = np.array(
     dtype=np.float64,
 )
 
-# Canonical wrist resting positions in keyboard meters (wrist ~80 mm above desk)
-_CANONICAL_WRIST_L = np.array([-2.5 * KEY_PITCH, -0.135, 0.080], dtype=np.float64)
-_CANONICAL_WRIST_R = np.array([2.5 * KEY_PITCH, -0.135, 0.080], dtype=np.float64)
+# Canonical wrist resting XY positions in keyboard meters
+_CANONICAL_WRIST_L = np.array([-2.5 * KEY_PITCH, -0.135], dtype=np.float64)
+_CANONICAL_WRIST_R = np.array([2.5 * KEY_PITCH, -0.135], dtype=np.float64)
 
 # Finger preference weights (lower = more preferred biomechanically)
 _FINGER_BASE_COST = np.array([0.018, 0.010, 0.004, 0.002, 0.025, 0.025, 0.002, 0.004, 0.010, 0.018])
@@ -190,6 +196,61 @@ class PlannedKeystroke:
     rel_y: float
 
 
+def _ensure_wrist_reachable(
+    wrist_pos: np.ndarray,
+    target_world: np.ndarray,
+    skel: HandSkeleton,
+    digit: int,
+    wrist_euler: np.ndarray,
+    max_ratio: float = 0.90,
+) -> np.ndarray:
+    """Shift and lower wrist_pos if needed so digit IK reaches target_world cleanly."""
+    rot = _euler_xyz_to_matrix(float(wrist_euler[0]), float(wrist_euler[1]), float(wrist_euler[2]))
+    rot_inv = rot.T
+    mcp_offset_world = rot @ skel.mcp_offsets[digit]
+    l_total = float(np.sum(skel.phalanx_lengths[digit]))
+
+    d_local = rot_inv @ (target_world - (wrist_pos + mcp_offset_world))
+    dist = float(np.linalg.norm(d_local))
+    max_abduct = 0.75 if digit == 0 else 0.38
+    raw_yaw = float(np.arctan2(-d_local[0], max(d_local[1], 1e-5)))
+    yaw_err = abs(raw_yaw - float(skel.base_splay[digit]))
+    min_fwd = 0.015
+
+    if dist <= max_ratio * l_total and yaw_err <= 0.85 * max_abduct and d_local[1] >= min_fwd:
+        return wrist_pos
+
+    # Clamp yaw toward natural splay so IK abduction limit is never hit
+    clamped_yaw = float(
+        np.clip(
+            raw_yaw,
+            float(skel.base_splay[digit]) - 0.80 * max_abduct,
+            float(skel.base_splay[digit]) + 0.80 * max_abduct,
+        )
+    )
+    r_dir_xy = np.array([-np.sin(clamped_yaw), np.cos(clamped_yaw)], dtype=np.float64)
+    r_curr = max(float(d_local[0] * r_dir_xy[0] + d_local[1] * r_dir_xy[1]), min_fwd)
+    z_curr = float(d_local[2])
+
+    target_dist = min(float(np.hypot(r_curr, z_curr)), max_ratio * 0.96 * l_total)
+    min_dist = 0.42 * l_total
+    target_dist = max(target_dist, min_dist)
+
+    # Preserve elevation ratio when reachable; otherwise lower wrist toward desk
+    scale = target_dist / max(float(np.hypot(r_curr, z_curr)), 1e-6)
+    r_des = max(r_curr * scale, min_fwd)
+    z_des_sq = max(target_dist * target_dist - r_des * r_des, 0.0)
+    z_des_mag = float(np.sqrt(z_des_sq))
+    z_des = z_curr * scale
+    if abs(z_des) > z_des_mag:
+        z_des = float(np.sign(z_des if z_des != 0.0 else -1.0) * z_des_mag)
+
+    d_desired = np.array([r_des * r_dir_xy[0], r_des * r_dir_xy[1], z_des], dtype=np.float64)
+    adjusted = target_world - mcp_offset_world - (rot @ d_desired)
+    adjusted[2] = max(float(adjusted[2]), 0.025)
+    return adjusted
+
+
 def plan_keystrokes(
     persona: TypingPersona,
     keyboard: VirtualKeyboard,
@@ -214,23 +275,34 @@ def plan_keystrokes(
     if not active_ids:
         raise ValueError("TypingPersona must have at least one active finger")
 
-    # Initialize wrists in world coordinates at t=0
-    wrist_L = keyboard.canonical_to_world(_CANONICAL_WRIST_L[:2], t=0.0)
-    wrist_L[2] = _CANONICAL_WRIST_L[2]
-    wrist_R = keyboard.canonical_to_world(_CANONICAL_WRIST_R[:2], t=0.0)
-    wrist_R[2] = _CANONICAL_WRIST_R[2]
+    skel_L = HandSkeleton(hand_id=0, palm_width=persona.palm_width)
+    skel_R = HandSkeleton(hand_id=1, palm_width=persona.palm_width)
+    tip_offsets_L = skel_L.resting_tip_offsets(BASE_EULER_L, curl=0.35)
+    tip_offsets_R = skel_R.resting_tip_offsets(BASE_EULER_R, curl=0.35)
 
-    # Resting finger positions relative to their wrist in canonical space
+    # Scale resting wrist height from palm anatomy so fingertips hover near persona.hover_height
+    rest_wrist_z_L = -float(np.mean(tip_offsets_L[:, 2])) + persona.hover_height
+    rest_wrist_z_R = -float(np.mean(tip_offsets_R[:, 2])) + persona.hover_height
+
+    # Resting fingertip XY offsets relative to each wrist in world space
     finger_rel_wrist = np.zeros((10, 2), dtype=np.float64)
     for f in range(10):
-        base_w = _CANONICAL_WRIST_L[:2] if f <= 4 else _CANONICAL_WRIST_R[:2]
-        finger_rel_wrist[f] = _FINGER_HOME_CANONICAL[f] - base_w
+        hand, digit = finger_to_hand_digit(f)
+        offsets = tip_offsets_L if hand == 0 else tip_offsets_R
+        finger_rel_wrist[f] = offsets[digit, :2]
+
+    # Initialize wrists in world coordinates at t=0
+    wrist_L = keyboard.canonical_to_world(_CANONICAL_WRIST_L, t=0.0)
+    wrist_L[2] = rest_wrist_z_L
+    wrist_R = keyboard.canonical_to_world(_CANONICAL_WRIST_R, t=0.0)
+    wrist_R[2] = rest_wrist_z_R
 
     mu_iki = 60.0 / (5.0 * persona.wpm)
     min_step = 2.0 / fps
     t_curr = 0.25  # initial lead-in hover time (15 frames at 60 FPS)
     prev_finger: int | None = None
     prev_release = 0.0
+    last_release_by_finger: dict[int, float] = {}
 
     planned: list[PlannedKeystroke] = []
 
@@ -256,8 +328,9 @@ def plan_keystrokes(
             hand = 0 if f <= 4 else 1
             cur_wrist = wrist_L if hand == 0 else wrist_R
             rest_world_xy = cur_wrist[:2] + finger_rel_wrist[f]
+            rest_canon_xy = keyboard.world_to_canonical(rest_world_xy, t=t_press)
             key_world = keyboard.key_world_pos(
-                tok, t=t_press, finger_x_hint=float(rest_world_xy[0])
+                tok, t=t_press, finger_x_hint=float(rest_canon_xy[0])
             )
             reach_dist = float(np.linalg.norm(key_world[:2] - rest_world_xy))
 
@@ -296,13 +369,19 @@ def plan_keystrokes(
                 t_press = min(t_press, desired_press) if rng.random() < 0.75 else t_press
             t_press = max(t_press, t_curr + min_step)
 
+        # Ensure a finger always releases its previous key before pressing the next key
+        if best_finger in last_release_by_finger:
+            min_same_finger_gap = max(2.0 / fps, 0.035)
+            t_press = max(t_press, last_release_by_finger[best_finger] + min_same_finger_gap)
+
         t_release = t_press + hold
 
         # Target world position with realistic landing jitter
-        hand = 0 if best_finger <= 4 else 1
+        hand, digit = finger_to_hand_digit(best_finger)
         cur_wrist = wrist_L if hand == 0 else wrist_R
         rest_world_xy = cur_wrist[:2] + finger_rel_wrist[best_finger]
-        key_world = keyboard.key_world_pos(tok, t=t_press, finger_x_hint=float(rest_world_xy[0]))
+        rest_canon_xy = keyboard.world_to_canonical(rest_world_xy, t=t_press)
+        key_world = keyboard.key_world_pos(tok, t=t_press, finger_x_hint=float(rest_canon_xy[0]))
         jitter = rng.normal(0.0, persona.tap_jitter_std, size=2)
         tap_world = np.array(
             [key_world[0] + jitter[0], key_world[1] + jitter[1], 0.0], dtype=np.float64
@@ -310,24 +389,30 @@ def plan_keystrokes(
 
         # Update wrist position for the active hand to comfortably reach tap_world
         desired_wrist_xy = tap_world[:2] - finger_rel_wrist[best_finger]
-        # Partial wrist follow (75% toward ideal, 25% finger extension)
+        # Partial wrist follow (75% toward ideal, 25% finger extension), then guarantee reachability
         if hand == 0:
             wrist_L = np.array(
                 [
                     0.25 * wrist_L[0] + 0.75 * desired_wrist_xy[0],
                     0.25 * wrist_L[1] + 0.75 * desired_wrist_xy[1],
-                    _CANONICAL_WRIST_L[2],
+                    rest_wrist_z_L,
                 ],
                 dtype=np.float64,
+            )
+            wrist_L = _ensure_wrist_reachable(
+                wrist_L, tap_world, skel_L, digit, BASE_EULER_L, max_ratio=0.90
             )
         else:
             wrist_R = np.array(
                 [
                     0.25 * wrist_R[0] + 0.75 * desired_wrist_xy[0],
                     0.25 * wrist_R[1] + 0.75 * desired_wrist_xy[1],
-                    _CANONICAL_WRIST_R[2],
+                    rest_wrist_z_R,
                 ],
                 dtype=np.float64,
+            )
+            wrist_R = _ensure_wrist_reachable(
+                wrist_R, tap_world, skel_R, digit, BASE_EULER_R, max_ratio=0.90
             )
 
         rel_x, rel_y = keyboard.world_to_rel(tap_world[:2], t=t_press)
@@ -348,5 +433,6 @@ def plan_keystrokes(
         t_curr = t_press
         prev_finger = best_finger
         prev_release = t_release
+        last_release_by_finger[best_finger] = t_release
 
     return planned

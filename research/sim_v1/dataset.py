@@ -19,7 +19,7 @@ SAMPLE_CORPUS: tuple[str, ...] = (
     "pack my box with five dozen liquor jugs!",
     "sphinx of black quartz, judge my vow.",
     "how vexingly quick daft zebras jump?",
-    "bright vixens jump; dozy fowl quack.",
+    "bright vixens jump, dozy fowl quack.",
     "wait - did you see the red fox, or not?",
     "she said, 'type fast, stay accurate!'",
     "zero-shot hand tracking works at sixty fps.",
@@ -162,7 +162,6 @@ def generate_dataset(
         n_train = max(1, num_personas - 2)
         n_val = 1
 
-    corpus_safe = [s for s in SAMPLE_CORPUS if ";" not in s]
     manifest: list[dict[str, object]] = []
 
     for p_idx in range(num_personas):
@@ -179,7 +178,7 @@ def generate_dataset(
 
         for e_idx in range(episodes_per_persona):
             ep_seed = int(rng.integers(0, 2**31 - 1))
-            text = corpus_safe[(p_idx * episodes_per_persona + e_idx) % len(corpus_safe)]
+            text = SAMPLE_CORPUS[(p_idx * episodes_per_persona + e_idx) % len(SAMPLE_CORPUS)]
             ep = generate_episode(
                 persona=persona,
                 text=text,

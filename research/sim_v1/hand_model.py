@@ -76,6 +76,10 @@ _PHALANX_RATIOS = np.array(
 # Base abduction angles in palm plane (sign flipped for left vs right)
 _BASE_SPLAY = np.array([0.48, 0.08, 0.0, -0.07, -0.15], dtype=np.float64)
 
+# Slight downward palm tilt toward keyboard surface
+BASE_EULER_L = np.array([-0.08, 0.04, -0.05], dtype=np.float64)
+BASE_EULER_R = np.array([-0.08, -0.04, 0.05], dtype=np.float64)
+
 
 def _euler_xyz_to_matrix(roll: float, pitch: float, yaw: float) -> np.ndarray:
     """Build 3x3 rotation matrix from roll (x), pitch (y), yaw (z) in radians."""
@@ -156,7 +160,7 @@ class HandSkeleton:
 
         # Bisection for flexion q2 (with tendon-coupled q3 = 0.65 * q2) so ||tip - mcp|| == dist
         lo, hi = 0.02, 2.05
-        for _ in range(10):
+        for _ in range(16):
             mid = 0.5 * (lo + hi)
             q3_m = 0.65 * mid
             px = l1 + l2 * np.cos(mid) + l3 * np.cos(mid + q3_m)
@@ -264,3 +268,13 @@ class HandSkeleton:
             joints_local[tip_idx] = tip
 
         return (joints_local @ rot.T) + wrist_pos[None, :]
+
+    def resting_tip_offsets(
+        self,
+        wrist_euler: np.ndarray,
+        curl: float = 0.35,
+    ) -> np.ndarray:
+        """Return (5, 3) resting fingertip positions relative to wrist in world frame."""
+        curls = np.full(5, float(curl), dtype=np.float64)
+        pose = self.solve_pose(np.zeros(3, dtype=np.float64), wrist_euler, finger_curls=curls)
+        return pose[list(FINGERTIP_INDICES)]

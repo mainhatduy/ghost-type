@@ -8,12 +8,23 @@ from pathlib import Path
 
 import numpy as np
 
-from research.sim_v1.dataset import generate_dataset, generate_episode
+from research.sim_v1.dataset import SAMPLE_CORPUS, generate_dataset, generate_episode
 from research.sim_v1.features import extract_canonical_features
-from research.sim_v1.hand_model import BONE_EDGES, HandSkeleton
+from research.sim_v1.hand_model import (
+    BONE_EDGES,
+    FINGERTIP_INDICES,
+    HandSkeleton,
+    _euler_xyz_to_matrix,
+)
 from research.sim_v1.keyboard import VirtualKeyboard, apply_backspaces
+from research.sim_v1.kinematics import simulate_trajectory
 from research.sim_v1.noise import CameraNoiseConfig
-from research.sim_v1.persona import TypingPersona, sample_persona
+from research.sim_v1.persona import (
+    TypingPersona,
+    finger_to_hand_digit,
+    plan_keystrokes,
+    sample_persona,
+)
 
 
 def test_determinism_with_fixed_seeds() -> None:
@@ -201,6 +212,141 @@ def test_canonical_features_shape_and_dropout_safety() -> None:
     assert np.all(np.isfinite(feats.vel))
     assert np.all(np.isfinite(feats.acc))
     assert np.all(np.isfinite(feats.stacked))
+
+
+def test_sample_corpus_matches_locked_vocab() -> None:
+    for sentence in SAMPLE_CORPUS:
+        assert ";" not in sentence
+
+
+def test_fingertip_reachability_across_styles() -> None:
+    styles = ("10-finger", "6-finger", "4-finger", "2-finger")
+    text = "the quick brown fox jumps over the lazy dog."
+    for s_idx, style in enumerate(styles):
+        for trial in range(3):
+            seed = 5000 + s_idx * 100 + trial
+            rng = np.random.default_rng(seed)
+            persona = sample_persona(f"reach_{style}_{trial}", rng, style_bucket=style)
+            keyboard = VirtualKeyboard(transform=persona.keyboard_transform)
+            planned = plan_keystrokes(persona, keyboard, text, rng=rng, fps=60)
+            landmarks, _, events = simulate_trajectory(persona, planned, fps=60)
+
+            assert len(events) == len(planned)
+            for k, ev in zip(planned, events, strict=True):
+                hand, digit = finger_to_hand_digit(ev.finger_id)
+                tip_idx = FINGERTIP_INDICES[digit]
+                tip_pos = landmarks[ev.frame_press, hand, tip_idx]
+                dist_err = float(np.linalg.norm(tip_pos - k.target_world))
+                assert tip_pos[2] <= 0.003, (
+                    f"{style} trial={trial} tok={ev.token} f={ev.finger_id}: "
+                    f"tip z={tip_pos[2] * 1000:.2f} mm > 3.0 mm"
+                )
+                assert abs(tip_pos[2]) <= 0.003, (
+                    f"{style} trial={trial} tok={ev.token} f={ev.finger_id}: "
+                    f"|tip z|={abs(tip_pos[2]) * 1000:.2f} mm > 3.0 mm"
+                )
+                assert dist_err <= 0.004, (
+                    f"{style} trial={trial} tok={ev.token} f={ev.finger_id}: "
+                    f"target err={dist_err * 1000:.2f} mm > 4.0 mm"
+                )
+
+
+def test_canonical_features_translation_and_rotation_invariance() -> None:
+    rng = np.random.default_rng(4242)
+    persona = sample_persona("inv_p", rng, style_bucket="2-finger")
+    ep = generate_episode(
+        persona,
+        "pack my box with five dozen liquor jugs!",
+        seed=4243,
+        add_noise=False,
+    )
+
+    feats_orig = extract_canonical_features(ep.landmarks, ep.hand_present, fps=60.0)
+
+    # 1. Wrist translation across keys must remain visible in canonical fingertip pos
+    # Within the clean 2-finger episode itself, wrist shifts across keys must move canonical pos
+    tip_xs = feats_orig.pos[:, 0, FINGERTIP_INDICES[1], 0]
+    assert float(np.ptp(tip_xs)) > 0.5
+
+    # Explicitly shifting the left hand in the second half must change its canonical X coordinate
+    shift_x = np.array([-0.09, 0.0, 0.0], dtype=np.float64)
+    shifted = ep.landmarks.astype(np.float64).copy()
+    shifted[shifted.shape[0] // 2 :, 0, :, :] += shift_x[None, None, :]
+    feats_shifted = extract_canonical_features(shifted, ep.hand_present, fps=60.0)
+    tip_shift_diff = abs(
+        float(feats_shifted.pos[-1, 0, FINGERTIP_INDICES[1], 0])
+        - float(feats_orig.pos[-1, 0, FINGERTIP_INDICES[1], 0])
+    )
+    assert tip_shift_diff > 0.4
+
+    # 2. Rigid 3D rotation + translation must leave canonical pos invariant
+    rot = _euler_xyz_to_matrix(0.37, -0.52, 1.18)
+    offset = np.array([0.42, -0.19, 0.85], dtype=np.float64)
+    rotated = (ep.landmarks.astype(np.float64) @ rot.T) + offset[None, None, None, :]
+    feats_rot = extract_canonical_features(rotated, ep.hand_present, fps=60.0)
+    np.testing.assert_allclose(feats_orig.pos, feats_rot.pos, atol=1e-4)
+
+
+def test_same_finger_consecutive_trajectory_smoothness() -> None:
+    rng = np.random.default_rng(6161)
+    base = sample_persona("smooth_p", rng, style_bucket="2-finger")
+    persona = TypingPersona(
+        persona_id=base.persona_id,
+        style_bucket=base.style_bucket,
+        active_fingers=base.active_fingers,
+        palm_width=base.palm_width,
+        wpm=75.0,
+        iki_sigma=0.18,
+        rollover_ratio=0.0,
+        anticipation_sec=0.15,
+        hover_height=base.hover_height,
+        typo_prob=0.0,
+        surface_drift_rate=0.0,
+        tap_jitter_std=0.0,
+        keyboard_transform=base.keyboard_transform,
+    )
+    keyboard = VirtualKeyboard(transform=persona.keyboard_transform)
+    # Consecutive left-side keys force back-to-back same-finger taps with short gaps
+    planned = plan_keystrokes(persona, keyboard, "asdfasdfqwerzxcvasdf", rng=rng, fps=60)
+    landmarks, _, _ = simulate_trajectory(persona, planned, fps=60)
+
+    # Confirm we actually exercised overlapping same-finger gaps
+    short_gaps = 0
+    for i in range(len(planned) - 1):
+        if planned[i].finger_id == planned[i + 1].finger_id:
+            gap = planned[i + 1].t_press - planned[i].t_release
+            if gap < 2.0 * persona.anticipation_sec:
+                short_gaps += 1
+    assert short_gaps > 0
+
+    # Verify every frame-to-frame step stays within the smooth minimum-jerk bound
+    # (peak vel of minimum-jerk is 1.875 * distance / duration; no teleport discontinuity)
+    per_finger_planned: dict[int, list] = {f: [] for f in range(10)}
+    for k in planned:
+        per_finger_planned[k.finger_id].append(k)
+
+    for f_id, f_list in per_finger_planned.items():
+        if not f_list:
+            continue
+        hand, digit = finger_to_hand_digit(f_id)
+        tip_idx = FINGERTIP_INDICES[digit]
+        tips = landmarks[:, hand, tip_idx, :]
+        for i in range(len(f_list) - 1):
+            ev_a, ev_b = f_list[i], f_list[i + 1]
+            gap_sec = ev_b.t_press - ev_a.t_release
+            assert gap_sec > 0.0
+            if gap_sec >= 2.0 * persona.anticipation_sec:
+                continue
+            f_start = max(0, int(np.floor(ev_a.t_release * 60)))
+            f_end = min(tips.shape[0] - 1, int(np.ceil(ev_b.t_press * 60)))
+            seg_steps = np.linalg.norm(np.diff(tips[f_start : f_end + 1], axis=0), axis=-1)
+            key_dist = float(np.linalg.norm(ev_b.target_world - ev_a.target_world))
+            mj_peak_step = 1.875 * (key_dist / (gap_sec * 60.0))
+            max_seg_step = float(np.max(seg_steps))
+            assert max_seg_step <= mj_peak_step + 0.012, (
+                f"Teleport spike on finger {f_id} between {ev_a.token}->{ev_b.token}: "
+                f"step={max_seg_step * 1000:.2f} mm > bound={(mj_peak_step + 0.012) * 1000:.2f} mm"
+            )
 
 
 def test_cpu_throughput_smoke_benchmark() -> None:
