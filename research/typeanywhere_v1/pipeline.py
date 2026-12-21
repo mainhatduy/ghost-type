@@ -25,6 +25,11 @@ from research.typeanywhere_v1.contextual_decoder import (
 from research.typeanywhere_v1.dataset import NUM_PRINTABLE_CLASSES, PRINTABLE_TOKENS
 from research.typeanywhere_v1.features import PalmInvariantMotionFeatures
 from research.typeanywhere_v1.motion_model import CausalMotionConformer, ConformerStreamState
+from research.typeanywhere_v1.word_lattice_decoder import (
+    LatticeConfig,
+    WordLatticeLMDecoder,
+    compute_space_probs,
+)
 from research.typeanywhere_v1.word_lm_decoder import (
     DEFAULT_T5_NAME,
     MotionWordT5,
@@ -61,6 +66,7 @@ class TapEvent:
     key_probs_33: np.ndarray  # (33,)
     raw_token: str
     descriptor: np.ndarray | None = None  # (64,) for v2 MotionWordT5
+    dt_frames: float = 10.0
 
 
 @dataclass
@@ -125,7 +131,19 @@ def load_trained_models(
     motion_model.load_state_dict(s1_ckpt["state_dict"], strict=False)
     motion_model.eval()
 
-    # Stage 2: v2 MotionWordT5 if present, else v1 MotionBertForTyping
+    # Stage 2: v2.1 WordLatticeLMDecoder if configured in metadata.json
+    if meta.get("decoder_mode") == "word_lattice":
+        raw_lat_cfg = meta.get("lattice_config", {})
+        lat_cfg = LatticeConfig(**raw_lat_cfg) if isinstance(raw_lat_cfg, dict) else LatticeConfig()
+        lat_decoder = WordLatticeLMDecoder(
+            cfg=lat_cfg,
+            lm_model_name=str(meta.get("lattice_lm_name", "distilgpt2")),
+            load_lm=bool(meta.get("lattice_load_lm", True)),
+            device=dev,
+        )
+        return motion_model, lat_decoder, None, meta
+
+    # Stage 2: v2.0 MotionWordT5 if present, else v1 MotionBertForTyping
     t5_path = mdir / "motion_t5.pt"
     tok_dir = mdir / "tokenizer"
     if t5_path.exists():
@@ -188,11 +206,15 @@ class GhostTypeNeuralDecoder:
         key_temp: float = 1.0,
         lambda_ctc: float = 0.25,
         max_compose_taps: int = 64,
+        max_editable_words: int = 3,
         ctc_buffer_frames: int = 360,
     ) -> None:
         self.motion_model = motion_model
         self.bert_model = bert_model
         self.is_v2_word_lm = isinstance(bert_model, MotionWordT5)
+        self.is_v2_lattice = isinstance(bert_model, WordLatticeLMDecoder)
+        self.is_v2_motion = self.is_v2_word_lm or self.is_v2_lattice
+        self.max_editable_words = int(max_editable_words)
         self.tokenizer = tokenizer
         self.device = torch.device(device)
         self.tap_threshold = float(tap_threshold)
@@ -251,8 +273,10 @@ class GhostTypeNeuralDecoder:
     ) -> GhostTypeNeuralDecoder:
         motion_model, lm_model, tokenizer, meta = load_trained_models(model_dir, device=device)
         dev = next(motion_model.parameters()).device
-        is_v2 = isinstance(lm_model, MotionWordT5)
-        default_th = 0.18 if is_v2 else 0.35
+        is_v2 = isinstance(lm_model, (MotionWordT5, WordLatticeLMDecoder))
+        default_th = (
+            0.25 if isinstance(lm_model, WordLatticeLMDecoder) else (0.18 if is_v2 else 0.35)
+        )
         th = (
             float(tap_threshold)
             if tap_threshold is not None
@@ -312,6 +336,63 @@ class GhostTypeNeuralDecoder:
             self.compose_text = ""
             self.candidates = []
             return
+        if self.is_v2_lattice:
+            kp33 = np.stack([t.key_probs_33 for t in self.tap_buffer], axis=0)
+            efp = np.stack([t.finger_probs for t in self.tap_buffer], axis=0)
+            tp_arr = np.array([t.tap_prob for t in self.tap_buffer], dtype=np.float32)
+            dt_arr = np.array([t.dt_frames for t in self.tap_buffer], dtype=np.float32)
+            ctc_lp = (
+                F.log_softmax(torch.stack(list(self._ctc_buf), dim=0).float(), dim=-1)
+                if self._ctc_buf
+                else None
+            )
+            res = self.bert_model.decode(
+                kp33,
+                efp,
+                tp_arr,
+                dt_arr,
+                pre_text=self.committed_text,
+                ctc_log_probs=ctc_lp,
+                top_k=3,
+            )
+            text = res["text"]
+            cands = res["candidates"]
+
+            # 3-word sliding retroactive re-correction: freeze older words into committed_text
+            words = text.split()
+            if len(words) > self.max_editable_words:
+                sp_probs = compute_space_probs(kp33, efp)
+                hi_spaces = [
+                    i
+                    for i, sp in enumerate(sp_probs)
+                    if float(sp) >= self.bert_model.cfg.space_high
+                ]
+                n_freeze = len(words) - self.max_editable_words
+                if len(hi_spaces) >= n_freeze:
+                    frozen_words = " ".join(words[:n_freeze])
+                    if self.committed_text and not self.committed_text.endswith(" "):
+                        self.committed_text += " "
+                    self.committed_text += frozen_words
+                    cut_idx = hi_spaces[n_freeze - 1] + 1
+                    cut_frame = self.tap_buffer[cut_idx - 1].frame
+                    self.tap_buffer = self.tap_buffer[cut_idx:]
+                    # Trim CTC buffer frames strictly earlier than the frozen boundary
+                    keep_frames = max(1, self._frame_idx - cut_frame)
+                    if len(self._ctc_buf) > keep_frames:
+                        self._ctc_buf = deque(
+                            list(self._ctc_buf)[-keep_frames:],
+                            maxlen=self._ctc_buf.maxlen,
+                        )
+                    text = " ".join(words[n_freeze:])
+                    cands = [
+                        " ".join(c.split()[n_freeze:]) if len(c.split()) > n_freeze else c
+                        for c in cands
+                    ]
+
+            self.candidates = cands
+            self.compose_text = text
+            return
+
         if self.is_v2_word_lm:
             descs = np.stack([t.descriptor for t in self.tap_buffer if t.descriptor is not None])
             ctc_lp = (
@@ -414,7 +495,7 @@ class GhostTypeNeuralDecoder:
 
             # Per-finger causal peak detection with zero cross-finger suppression (v2)
             new_taps: list[tuple[int, float, np.ndarray]] = []
-            if self.is_v2_word_lm:
+            if self.is_v2_motion:
                 for f in range(10):
                     pm = float(ft_mid[f])
                     if (
@@ -457,11 +538,13 @@ class GhostTypeNeuralDecoder:
                         self._recent_taps.clear()
                         self.backspace()
                         events.append("chord_backspace")
-                    elif not self.is_v2_word_lm and raw_key_idx == _BACKSPACE_KEY_IDX:
+                    elif not self.is_v2_motion and raw_key_idx == _BACKSPACE_KEY_IDX:
                         self.backspace()
                         events.append("backspace")
                     else:
-                        dt_frames = float(peak_frame - self._last_tap_frame)
+                        dt_frames = float(max(peak_frame - self._last_tap_frame, 1))
+                        if self._last_tap_frame < 0:
+                            dt_frames = 12.0
                         self._last_tap_frame = peak_frame
                         desc: np.ndarray | None = None
                         if self.is_v2_word_lm:
@@ -485,6 +568,7 @@ class GhostTypeNeuralDecoder:
                             key_probs_33=kp33,
                             raw_token=raw_token,
                             descriptor=desc,
+                            dt_frames=dt_frames,
                         )
                         self.tap_buffer.append(tap_event)
                         if len(self.tap_buffer) > self.max_compose_taps:

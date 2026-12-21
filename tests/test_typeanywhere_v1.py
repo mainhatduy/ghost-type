@@ -249,6 +249,132 @@ def test_metrics_and_ctc_decode() -> None:
     assert greedy_ctc_decode(logits) == "a b"
 
 
+def test_word_lattice_lexicon_and_drift_recovery() -> None:
+    from research.typeanywhere_v1.dataset import PRINTABLE_TOKENS
+    from research.typeanywhere_v1.word_lattice_decoder import (
+        LatticeConfig,
+        WordLatticeLMDecoder,
+        build_english_lexicon,
+        estimate_style_strictness,
+    )
+
+    lex = build_english_lexicon(15_000)
+    assert len(lex) >= 14_000
+    one_char_words = [w for w in lex.buckets[1].words if w.isalpha()]
+    assert set(one_char_words) == {"a", "i"}
+    for contraction in ("don't", "i'm", "can't", "it's", "that's"):
+        assert contraction in lex.word_freqs
+
+    # Style-adaptive strictness: 10-finger (outer fingers used) > 2-finger (index only)
+    fp_10 = np.full((20, 10), 0.1, dtype=np.float32)
+    fp_2 = np.zeros((20, 10), dtype=np.float32)
+    fp_2[:, 3] = 0.5
+    fp_2[:, 6] = 0.5
+    assert estimate_style_strictness(fp_10) > 0.70
+    assert estimate_style_strictness(fp_2) == pytest.approx(0.10)
+
+    # Exact +1 key-pitch right shift: intended "that would great" -> observed "yjsy epilf htrsy"
+    tok_to_idx = {t: i for i, t in enumerate(PRINTABLE_TOKENS)}
+    intended = "that would great"
+    observed = "yjsy epilf htrsy"
+    k_len = len(observed)
+    kp = np.full((k_len, NUM_PRINTABLE_CLASSES), 0.002, dtype=np.float32)
+    efp = np.zeros((k_len, 10), dtype=np.float32)
+    tp = np.full(k_len, 0.85, dtype=np.float32)
+    for k, (orig, ch) in enumerate(zip(intended, observed, strict=True)):
+        idx = tok_to_idx["space" if ch == " " else ch]
+        kp[k, idx] = 0.90
+        kp[k] /= kp[k].sum()
+        if orig == " ":
+            efp[k, 5] = 0.95
+        elif orig in "qwertasdfgzxcvb":
+            efp[k, 3] = 0.90
+        else:
+            efp[k, 6] = 0.90
+        efp[k] /= efp[k].sum()
+
+    dec = WordLatticeLMDecoder(
+        cfg=LatticeConfig(lexicon_size=15_000, enable_drift=True, enable_ctc_rescore=False),
+        lexicon=lex,
+        load_lm=False,
+    )
+    res_no_drift = dec.decode(kp, efp, tp, enable_drift=False, top_k=1)
+    res_drift = dec.decode(kp, efp, tp, enable_drift=True, top_k=1)
+    assert res_drift["delta_l"][0] > 0.0 or res_drift["delta_r"][0] > 0.0
+    assert res_drift["text"] == intended
+    cer_no = compute_cer(res_no_drift["text"], intended)
+    cer_dr = compute_cer(res_drift["text"], intended)
+    assert cer_dr < cer_no
+
+
+def test_retroactive_three_word_sliding_window() -> None:
+    from research.typeanywhere_v1.dataset import PRINTABLE_TOKENS
+    from research.typeanywhere_v1.pipeline import TapEvent
+    from research.typeanywhere_v1.word_lattice_decoder import (
+        LatticeConfig,
+        WordLatticeLMDecoder,
+        build_english_lexicon,
+    )
+
+    tok_to_idx = {t: i for i, t in enumerate(PRINTABLE_TOKENS)}
+    lex = build_english_lexicon(15_000)
+    lat = WordLatticeLMDecoder(
+        cfg=LatticeConfig(lexicon_size=15_000, enable_drift=False, enable_ctc_rescore=False),
+        lexicon=lex,
+        load_lm=False,
+    )
+    mm = CausalMotionConformer(d_model=64, n_layers=1, n_heads=4, ffn_expansion=2)
+    decoder = GhostTypeNeuralDecoder(mm, lat, max_editable_words=3)
+
+    phrase = "i am on my way"
+    for idx, ch in enumerate(phrase):
+        kp = np.full(NUM_PRINTABLE_CLASSES, 0.002, dtype=np.float32)
+        t_idx = tok_to_idx["space" if ch == " " else ch]
+        kp[t_idx] = 0.92
+        kp /= kp.sum()
+        efp = np.zeros(10, dtype=np.float32)
+        efp[5 if ch == " " else (3 if ch in "qwertasdfgzxcvb" else 6)] = 0.95
+        efp /= efp.sum()
+        decoder.tap_buffer.append(
+            TapEvent(
+                frame=idx * 6,
+                timestamp_s=idx * 0.1,
+                finger_id=int(np.argmax(efp)),
+                finger_name="test",
+                tap_prob=0.9,
+                finger_probs=efp,
+                key_probs_33=kp,
+                raw_token="space" if ch == " " else ch,
+                dt_frames=6.0,
+            )
+        )
+    decoder._frame_idx = len(phrase) * 6 + 1
+    decoder._redecode_compose()
+    # 5 words entered -> oldest 2 frozen into committed_text, last 3 remain editable
+    assert len(decoder.compose_text.split()) <= 3
+    assert len(decoder.committed_text.split()) >= 2
+    full = f"{decoder.committed_text} {decoder.compose_text}".strip()
+    assert full == phrase
+
+
+def test_hwt_240_to_60_decimation_helper() -> None:
+    from research.typeanywhere_v1.evaluate import _hwt_240_to_60_phrase
+
+    t240 = 400
+    world = np.zeros((t240, 2, 21, 3), dtype=np.float32)
+    # Create a clear bottom-of-stroke dip at frame 100 on R_INDEX tip (hand=1, tip=8)
+    world[:, 1, 8, 2] = 0.05
+    world[100, 1, 8, 2] = -0.02
+    valid = np.ones((t240, 2, 21), dtype=bool)
+    frames = np.array([104, 200], dtype=np.int32)
+    fingers = np.array([6, 6], dtype=np.int32)
+    ph = _hwt_240_to_60_phrase(world, valid, frames, fingers, [0, 1], pad_240=48)
+    assert ph is not None
+    # f_start = 104 - 48 = 56; peak_240 = 100 - 56 = 44 -> round(44 / 4) = 11
+    assert ph["gt_peaks"][0] == 11
+    assert ph["world"].shape[0] == (248 - 56) // 4
+
+
 def test_local_checkpoint_end_to_end_if_present() -> None:
     ckpt_path = DEFAULT_MODEL_DIR / "motion_conformer.pt"
     if not ckpt_path.exists():

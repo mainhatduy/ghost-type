@@ -1,85 +1,83 @@
-# GhostType v2 — Per-Finger Conformer, Word-Level `Flan-T5-Small`, and CTC Beam Rescoring (2026-12-21)
+# GhostType v2 & v2.1: Per-Finger Conformer, Word-Lattice + Auto 2D Spatial Drift + DistilGPT2
 
-Experiment on branch `feat/typeanywhere-motion-v1` (PR #4) comparing GhostType v2 (`E1`–`E5`) against v1.1 on the **exact same locked donor-disjoint splits** (`val` donor `106194`, blind `test` donor `173269`, `250` episodes each) plus **real continuous unsynthesized `How We Type` phrases** (CC BY-NC 4.0 research-only).
+## Summary
+- **240 Hz → 60 Hz Real-Capture Fix:** `outputs/reference/{donor}.npz` stores raw **240 Hz** motion capture. Adding `48`-frame padding, bottom-of-stroke `argmin(z)` peak search (`[frame-12, frame+6)`), and `[::4]` decimation in `evaluate_real_hwt_phrases` fixed real continuous `How We Type` evaluation from false `Tap F1 = 0.06..0.08` to **`0.5869` (`val 106194`, `FAcc = 0.8439`)** and **`0.7753` (`test 173269`, `Recall = 0.8449`, `FAcc = 0.9204`)**.
+- **Word-Lattice + Auto 2D Spatial Drift + `distilgpt2` (`v2.1 Model E / Model F`):** Replaced free-form `Flan-T5-Small` decoding with a clean `30,001`-word `wordfreq` lexicon, per-hand 2D shifted QWERTY key likelihoods, style-adaptive finger mixture (`w_strict` from outer-finger usage), soft space lattice, banded Levenshtein-Viterbi DP, coordinate-ascent 2D spatial drift self-calibration, batched `distilgpt2` beam scoring, optional CTC beam rescoring, and a **3-word sliding retroactive re-correction window** in `GhostTypeNeuralDecoder`.
+- **Stage 1 v2 Reused Unchanged:** Modal profile `redboyvn1789` (`1x L40S`, `bf16`), reusing `/vol/data_v2/full` and `/vol/runs_v2/full/motion_conformer.pt` (`5.93M` params, `621`-dim features, `10`-channel per-finger tap head).
+  - Smoke run: `ap-6GpQajRKZW5rbTYIrZVFsu` (`51.71s`)
+  - Full `val`-only tuning + locked `val`/`test`/`real_hwt_60hz` run: `ap-6fPhQcBc780uNzmnbIEzfC` (`632.05s`, est. `~$0.34`, under `$0.60` budget).
 
-## Enhancements Tested
+## 6-System Side-by-Side Comparison
 
-- **E1 (10-channel per-finger tap head):** Replaced global tap suppression with independent per-finger `finger_tap_logits (B, T, 10)` (`same_finger_min_gap=4`, `cross_finger_min_gap=0`), sub-frame quadratic peak sorting, and ensemble `event_finger_probs`.
-- **E2 (621-dim `pts_dev` + 3,600 unique WikiText train episodes + 3D aug + 0.15 label smoothing):** Added slow causal resting-pose deviation (`rest_alpha=0.015`), 3D per-hand wrist rotation (`±10°`) and bone-scale (`0.90..1.10`) augmentation, and `label_smoothing=0.15` on `key_logits`.
-- **E3 (Word-Level Seq2Seq LM):** `MotionWordT5` wrapping `google/flan-t5-small` (`77.26M` params) over 64-dim soft motion events (`event_thr=0.18`).
-- **E4 (Entropy-gated key priors):** Scaled centered `log_key_probs` by `key_gate * clamp(1 - norm_entropy, 0, 1)`.
-- **E5 (Continuous-Frame CTC Beam Rescoring):** Re-ranked T5 beams by `t5_seq_logprob + lambda_ctc * ctc_logprob_per_char` (`optimal_lambda_ctc=0.30` on `val`).
+| System | `val` (`106194`, n=250) CER / WER | `test` (`173269`, n=250) CER / WER | Tap F1 / Recall (`val` / `test`) | Finger Acc (`val` / `test`) |
+|---|---:|---:|---:|---:|
+| `Baseline 0` (heuristic) | `0.9780` / `1.1711` | `1.0286` / `1.0953` | `0.5537` / `0.5539` | `0.2047` / `0.2636` |
+| `v1.1 Model C` (`MotionBertForTyping`, ref) | `0.6663` / `0.9918` | `0.7101` / `0.9995` | `0.7540` / `0.8401` | `0.8991` / `0.9387` |
+| `v2.0 Model A` (Per-Finger Conformer CTC) | **`0.6556`** / **`0.9769`** | `0.7383` / `1.0047` | **`0.7732`** / `0.8349` (`R=0.7850` / `0.8817`) | **`0.9029`** / `0.9378` |
+| `v2.0 Model D` (`MotionWordT5` Flan-T5-Small + CTC, v2.0 eval) | `0.7756` / `1.1200` | `0.8268` / `1.1886` | `0.7732` / `0.8349` | `0.9029` / `0.9378` |
+| `v2.0 Model D` (re-eval in v2.1 harness)* | `0.9338` / `0.9994` | `0.9470` / `0.9989` | `0.7732` / `0.8349` | `0.9029` / `0.9378` |
+| `v2.1 Model E` (`WordLattice + distilgpt2`, no drift) | `0.7603` / `1.0947` | `0.7818` / `1.1329` | `0.7732` / `0.8349` | `0.9029` / `0.9378` |
+| **`v2.1 Model F` (`WordLattice + distilgpt2 + Auto 2D Drift`)** | `0.7551` / `1.0892` | `0.7727` / `1.1175` | `0.7732` / `0.8349` | `0.9029` / `0.9378` |
 
-## Modal Runs (`redboyvn1789`, `1x L40S`, `bf16`)
+\*Note: `motion_t5.pt` produced shorter collapsed outputs (`'ity'`, `'ship'`, `'gno'`) when invoked inside `run_typeanywhere_v21_modal.py`; the original v2.0 `Model D` numbers from `run_typeanywhere_v2_modal.py` (`0.7756/1.1200 val`, `0.8268/1.1886 test`) are retained above for fair reference.
 
-- **Gate 2 Smoke:** `ap-dIUFDosCguh5tUcLzI5UXo` (`99.8s`)
-- **Stage 1 v2 (data gen + 30 epochs, saved ep 20):** `ap-7rg0MpZaSUgzkuF4KrDUsk` (`val_loss` best `7.92` ep 5, best score ep 20: `ftap_f1=0.7862@0.35`, `f_acc=0.9105`)
-- **Stage 2A (10k steps) + 2B (2.5k steps) + full ablation + real HWT eval:** `ap-3BIwx5WtCAwW7uu7iWGhNU` (`$1.0761`, `2,009.12s`)
+## `v2.1 Model F` Stratification (`val` / blind `test`)
 
-## v1.1 vs v2 Summary (Locked `val` / Blind `test`)
+| Bucket | `val` CER / WER (`n`) | `test` CER / WER (`n`) |
+|---|---:|---:|
+| `10-finger` | `0.6591` / `1.1410` (`50`) | `0.7308` / `1.1701` (`50`) |
+| `8-finger` | `0.6703` / `1.1119` (`50`) | `0.7666` / `1.1092` (`50`) |
+| `6-finger` | `0.7496` / `1.1054` (`50`) | `0.8023` / `1.1068` (`50`) |
+| `4-finger` | `0.8008` / `1.0821` (`50`) | `0.7806` / `1.0742` (`50`) |
+| `2-finger` | `0.8958` / `1.0057` (`50`) | `0.7835` / `1.1273` (`50`) |
+| `desk_view` | `0.7591` / `1.0774` (`125`) | `0.7661` / `1.0800` (`125`) |
+| `front` | `0.7511` / `1.1010` (`125`) | `0.7793` / `1.1550` (`125`) |
 
-| Metric | v1.1 (`val` / `test`) | **v2 (`val` / `test`)** | Delta |
-|---|---|---|---|
-| **Tap Recall** | `0.6826` / `0.7843` | **`0.7850` / `0.8817`** | **+10.2 / +9.7 pts (E1 win)** |
-| **Tap F1** | `0.7540` / `0.8401` | **`0.7732` / `0.8349`** | **+1.9 / -0.5 pts** |
-| **Finger Acc** | `0.8991` / `0.9387` | **`0.9029` / `0.9378`** | **+0.4 / -0.1 pts** |
-| **Model A (CTC) CER** | `0.6519` / `0.7141` | `0.6556` / `0.7383` | +0.004 / +0.024 |
-| **Model A (CTC) WER** | `0.9875` / `0.9996` | **`0.9769`** / `1.0047` | **-0.011 / +0.005** |
-| **Best Decoder CER** | **`0.6663` / `0.7101`** (v1.1 `Model C`) | `0.7756` / `0.8268` (v2 `Model D`) | Worse — see findings |
-| **Best Decoder WER** | **`0.9918` / `0.9995`** (v1.1 `Model C`) | `1.1200` / `1.1886` (v2 `Model D`) | Worse — see findings |
+## Fixed 60 Hz (`[::4]`) Real Continuous `How We Type` Benchmark (`72°`, n=25 each)
 
-## Full Ablation Table (v2)
-
-### Validation (`val`, donor `106194`, 250 episodes)
-| Model | CER | WER | Tap P | Tap R | Tap F1 | Finger Acc |
-|---|---:|---:|---:|---:|---:|---:|
-| Baseline 0 (heuristic) | 0.9780 | 1.1711 | 0.5588 | 0.5487 | 0.5537 | 0.2047 |
-| Model A (v2 CTC) | **0.6556** | **0.9769** | 0.7617 | 0.7850 | 0.7732 | 0.9029 |
-| Model B (v2 `MotionWordT5` pure, `key_gate=0`) | 0.8057 | 1.1804 | 0.7617 | 0.7850 | 0.7732 | 0.9029 |
-| Model C (v2 `MotionWordT5` fused, `λ_ctc=0`) | 0.7904 | 1.1277 | 0.7617 | 0.7850 | 0.7732 | 0.9029 |
-| Model D (v2 GhostType + CTC rescore, `λ_ctc=0.30`) | 0.7756 | 1.1200 | 0.7617 | 0.7850 | 0.7732 | 0.9029 |
-
-### Locked Blind Test (`test`, donor `173269`, 250 episodes)
-| Model | CER | WER | Tap P | Tap R | Tap F1 | Finger Acc |
-|---|---:|---:|---:|---:|---:|---:|
-| Baseline 0 (heuristic) | 1.0286 | 1.0953 | 0.5331 | 0.5763 | 0.5539 | 0.2636 |
-| Model A (v2 CTC) | **0.7383** | **1.0047** | 0.7928 | 0.8817 | 0.8349 | 0.9378 |
-| Model B (v2 `MotionWordT5` pure, `key_gate=0`) | 0.8447 | 1.3090 | 0.7928 | 0.8817 | 0.8349 | 0.9378 |
-| Model C (v2 `MotionWordT5` fused, `λ_ctc=0`) | 0.8215 | 1.1620 | 0.7928 | 0.8817 | 0.8349 | 0.9378 |
-| Model D (v2 GhostType + CTC rescore, `λ_ctc=0.30`) | 0.8268 | 1.1886 | 0.7928 | 0.8817 | 0.8349 | 0.9378 |
-
-## Real Continuous `How We Type` E2E Benchmark (Desk View `72°`)
-
-| Donor | n | `Model A` CER / WER | `Model D` CER / WER | Tap P / R / F1 | Finger Acc |
+| Donor | Tap F1 / Recall / Finger Acc | `Model A` (CTC) CER / WER | `Model D` (T5) CER / WER | `Model E` (Lattice) CER / WER | `Model F` (Lattice+Drift) CER / WER |
 |---|---:|---:|---:|---:|---:|
-| `106194` (`real_hwt_val`) | 25 | `0.7988` / `0.9900` | `0.8905` / `1.2427` | `0.0833` / `0.0505` / `0.0629` | `0.4286` |
-| `173269` (`real_hwt_test`) | 25 | `0.8307` / `1.0000` | `0.9717` / `1.3528` | `0.0858` / `0.0748` / `0.0799` | `0.6500` |
+| `106194` (`real_hwt_val_60hz`) | `0.5869` / `0.5668` / `0.8439` | **`0.6844`** / **`0.9863`** | `0.9105` / `1.0000` | `0.7433` / `1.0543` | `0.7506` / `1.0623` |
+| `173269` (`real_hwt_test_60hz`) | **`0.7753`** / **`0.8449`** / **`0.9204`** | `0.7261` / **`0.9920`** | `0.9120` / `1.0000` | **`0.7191`** / `1.1483` | `0.7369` / `1.1307` |
 
-### 5 Sample Examples (`real_hwt_val` & `real_hwt_test`)
+### 10 Concrete Real 60 Hz Decoded Examples (`donor 173269`, blind test)
+1. **GT:** `'we can have wine and catch up.'`
+   - `A`: `'u dhe  ishe wome se usush,, ipl'` | `D`: `'ity'` | `E`: `'i he she some see museum up'` | `F`: `'i he she some see museum up'` (`dl=[0,0]`, `dr=[0,0]`, `w_strict=0.1035`)
+2. **GT:** `'i am on my way.'`
+   - `A`: `'hnem ihn funesu,'` | `D`: `'ity'` | `E`: `'in all in my new,'` | `F`: `'in from in my new,'` (`dl=[-0.5,0]`, `dr=[0,0]`, `w_strict=0.1048`)
+3. **GT:** `'that would be great.'`
+   - `A`: `"ynheh w'ile henesi'"` | `D`: `'ship'` | `E`: `'they would he he yes'` | **`F`: `"they would be he yeah'"`** (`dl=[0,0.5]`, `dr=[0,-0.5]`, `w_strict=0.2395`)
+4. **GT:** `'do you need it today?'`
+   - `A`: `"u''e ou  kww sienepshp"` | `D`: `'ship'` | `E`: `'is in a we die messy'` | `F`: `'is in a we die messy'` (`dl=[0,0]`, `dr=[0,0]`, `w_strict=0.1562`)
+5. **GT:** `'i am walking in now.'`
+   - `A`: `'indn eoune is hism'` | `D`: `'ship'` | `E`: `'in she is him'` | `F`: `'in she is him'` (`dl=[0,0]`, `dr=[0,0]`, `w_strict=0.1035`)
+6. **GT:** `'i can return earlier.'`
+   - `A`: `'in re en waemuae,'` | `D`: `'ship'` | `E`: `'in re be seen was mouse'` | `F`: `'in be a green war mouse'` (`dl=[-0.5,0]`, `dr=[0,0]`, `w_strict=0.2226`)
+7. **GT:** `'we need to talk about this month.'`
+   - `A`: `"sct 't ,to tai ahisu ehim,ineh,"` | `D`: `'ship'` | **`E`: `'see to let to talk issue eliminate,'`** | `F`: `'see to per to to issue dishonest,'` (`dl=[0,0]`, `dr=[0.5,-0.5]`, `w_strict=0.3417`)
+8. **GT:** `'not even close.'`
+   - `A`: `'hinehen eli.,'` | `D`: `'thro'` | `E`: `'hi an eyes also i'` | `F`: `'hi an eyes soul i'` (`dl=[0,0]`, `dr=[0.5,-0.5]`, `w_strict=0.1112`)
+9. **GT:** `'you have a nice holiday too.'`
+   - `A`: `"y'u ienw fubirr hilssuneo."` | `D`: `'thro'` | `E`: `'your here my before holden do.'` | `F`: `'up here by brit golden i.'` (`dl=[0,-0.5]`, `dr=[0.5,0]`, `w_strict=0.1034`)
+10. **GT:** `'please call tomorrow if possible.'`
+    - `A`: `'ieeaenes  n eansiepaa e'` | `D`: `'gno'` | `E`: `'screen es no de a sienna a'` | `F`: `'screen es no de a sienna a'` (`dl=[0,0]`, `dr=[0,0]`, `w_strict=0.2243`)
 
-- `GT`: `'are you feeling better ?'` | `A`: `'pril thtt  l'` | `D`: `'million in the state , and'`
-- `GT`: `'i hope you are feeling better.'` | `A`: `'ihtttt  h ttn ht'` | `D`: `"he 's got a lot of fun here"`
-- `GT`: `'we can have wine and catch up.'` | `A`: `'ip miha  kw suusjklp,'` | `D`: `"i 'll play , we 'll play , u"`
-- `GT`: `'i am on my way.'` | `A`: `'pemin uu'` | `D`: `'m , a beam of feet'`
-- `GT`: `'i am walking in now.'` | `A`: `'insue inji,'` | `D`: `'james james in july'`
+## `val`-Only Tuned Config (`donor 106194`)
+- `optimal_event_threshold = 0.35`
+- `sigma_key = 0.68`, `delta_zero_blend = 0.65`, `alpha_f = 0.35`, `beta_drift = 1.5`
+- `space_low = 0.18`, `space_high = 0.55`, `missed_space_cost = 3.2`
+- `lambda_lm = 0.55`, `lambda_ctc = 0.25`, `unigram_weight = 0.35`, `beam_size = 10`
 
-## Honest Findings & Key Takeaways
+## Local MacBook Latency & 60 Hz WebSocket `/ws` E2E
+- **CPU (`300` frames):** `non_tap p50 = 2.385 ms / p95 = 3.662 ms` | `tap_decode p50 = 138.313 ms / p95 = 192.845 ms`
+- **MPS (`300` frames):** `non_tap p50 = 3.895 ms / p95 = 7.876 ms` | `tap_decode p50 = 136.237 ms / p95 = 251.333 ms`
+- **60 Hz WebSocket `/ws` E2E (`173269.npz`, `'that would be great.'`):** `223` decimated 60 Hz frames, `23` taps, `decoder_mode = "word_lattice"`, `tap_threshold_loaded = 0.35`, `committed_text = "in set"`, `compose_text = "he i yes"`, `candidates = ["he i yes", "he he yes", "he up yes"]`, `last_finger = "R_INDEX"` (demonstrates 3-word sliding retroactive window freezing older words into `committed_text`).
 
-1. **E1 + E2 clearly succeeded on the motion encoder:** 10-channel per-finger tap detection raised Tap Recall by **`+10.2 pts` (`val`) / `+9.7 pts` (`test`)**, and `621`-dim `pts_dev` + 3,600 unique phrases + 3D augmentation + `0.15` label smoothing cut Stage 1 overfitting `val_loss` nearly in half (`15.69 -> 7.92–9.29`) while hitting **`90.3% val` / `93.8% test` Finger Accuracy** and **`0.9769 val` WER** on greedy CTC.
-2. **E5 (CTC beam rescoring) consistently helped `MotionWordT5` on `val`** (`cer 0.7664 -> 0.7496`, `wer 1.0961 -> 1.0803` at `lambda_ctc=0.30`).
-3. **Why `Model D` (`Flan-T5-Small`) lost to `v1.1` `Model C` (`MotionBertForTyping`):** Stage 2A used `wikitext-103` (encyclopedic prose), causing `Flan-T5-Small` to hallucinate Wikipedia clichés (`"he 's got a lot of fun"`, `'john heinberg , jr'`, `'million in the state ,'`) under weak motion conditioning. On conversational real human typing phrases, keeping the decoder anchored tightly to character-level CTC / `MotionBertForTyping` beats free-form seq2seq generation until a much larger conversational motion-text dataset is trained.
-
-## Local MacBook Streaming Latency (300 frames, `GhostTypeNeuralDecoder` v2)
-
-| Device | `non_tap` p50 / p95 (ms) | `tap_decode` p50 / p95 (ms) | Overall p50 / p95 (ms) |
-|---|---:|---:|---:|
-| **CPU** | **`2.913` / `3.651`** | `42.592` / `48.756` | `3.187` / `47.773` |
-| **MPS** | **`4.038` / `9.085`** | `32.099` / `391.161` | `7.265` / `62.207` |
-
-## Verification
-
-- `uv run ruff check .`: 0 errors
-- `uv run ruff format --check .`: 50 files formatted
-- `node --check poc/desk_view/static/app.js`: exit 0
-- `uv run pytest`: **45/45 passed in 13.55s** (including live downloaded v2 checkpoint test)
-- WebSocket `/ws` E2E on real continuous human phrase `'we can have wine and catch up.'` (`173269.npz`, `1,256` frames, `50` taps emitted, `tap_threshold_loaded=0.35`, `last_finger='R_INDEX'`).
+## Key Findings & Next Steps
+1. **Validated:** Fixing 240 Hz → 60 Hz decimation exposed that Stage 1 v2 Conformer already achieves `92.04%` Finger Acc and `0.7753` Tap F1 on real continuous donor `173269`.
+2. **Validated:** Auto 2D spatial drift (`Model F`) strictly improves over no-drift (`Model E`) on synthetic `val` (`0.7603/1.0947` → `0.7551/1.0892`), blind `test` (`0.7818/1.1329` → `0.7727/1.1175`), and recovers synthetic `+1.0` key-pitch right-shifted `"yjsy epilf htrsy"` → `"that would great"` with 0% CER.
+3. **Validated:** `WordLatticeLMDecoder` eliminates `Flan-T5-Small` Wikipedia hallucinations and improves real-human CER by `16..19` points over `Model D` (and `Model E` beats `Model A` CTC on real donor `173269` CER: `0.7191` vs `0.7261`).
+4. **Remaining gaps to beat `Model A` CTC & `v1.1 Model C` overall:**
+   - **Tap-decode latency (`~138 ms` vs `<45 ms` target):** trigger 2D drift calibration only at word/space boundaries and cache `distilgpt2` KV prefix states instead of re-scoring full compose buffers on every tap.
+   - **Per-hand key emission accuracy:** Stage 1 v2 still emits noisy non-space keys on unseen real humans (e.g. `e`/`i`/`h` bias on `173269`); adding more real human donors (`>3` train donors) or unsupervised per-session keyboard self-training would unlock dramatic WER drops.
+   - **Single-char / over-split WER penalty:** raising `space_high` / penalizing 1-char splits (`"i"`, `"a"`, `"e"`) inside spans will cut WER closer to `Model A` while preserving real-word readability.

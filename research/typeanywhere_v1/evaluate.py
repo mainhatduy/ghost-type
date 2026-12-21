@@ -593,28 +593,82 @@ def evaluate_v2_split(
     return summary
 
 
+def _hwt_240_to_60_phrase(
+    world_all: np.ndarray,
+    valid_all: np.ndarray,
+    frames_arr: np.ndarray,
+    fingers_arr: np.ndarray,
+    idxs: list[int],
+    pad_240: int = 48,
+) -> dict[str, Any] | None:
+    """Slice 240 Hz HWT capture, find bottom-of-stroke Z peaks, and decimate `[::4]` to 60 Hz."""
+    from research.typing_motion.synthesis import TIPS
+
+    f_start = max(0, int(frames_arr[idxs[0]]) - pad_240)
+    f_end = min(int(world_all.shape[0]), int(frames_arr[idxs[-1]]) + pad_240)
+    if f_end - f_start < 40:
+        return None
+    w_240 = world_all[f_start:f_end].astype(np.float32)
+    if not np.all(np.isfinite(w_240)):
+        return None
+    v_240 = valid_all[f_start:f_end]
+
+    # Match research/typing_motion/synthesis.py:46-48 bottom-of-stroke Z peak search
+    gt_peaks_60: list[int] = []
+    gt_fingers: list[int] = []
+    for i in idxs:
+        f240 = int(frames_arr[i]) - f_start
+        fid = int(fingers_arr[i])
+        hand = fid // 5
+        tip_idx = int(TIPS[4 - fid if hand == 0 else fid - 5])
+        w_lo = max(0, f240 - 12)
+        w_hi = min(w_240.shape[0], f240 + 6)
+        if w_hi <= w_lo:
+            peak_240 = f240
+        else:
+            z_win = w_240[w_lo:w_hi, hand, tip_idx, 2]
+            peak_240 = w_lo + int(np.argmin(z_win))
+        gt_peaks_60.append(round(peak_240 / 4.0))
+        gt_fingers.append(fid)
+
+    world_60 = w_240[::4]
+    valid_60 = v_240[::4].all(axis=-1)
+    if world_60.shape[0] < 10:
+        return None
+    return {
+        "world": world_60,
+        "present": valid_60,
+        "gt_peaks": np.array(gt_peaks_60, dtype=np.int32),
+        "gt_fingers": np.array(gt_fingers, dtype=np.int32),
+    }
+
+
 @torch.no_grad()
 def evaluate_real_hwt_phrases(
     donor: str,
     motion_model: CausalMotionConformer,
-    word_lm: MotionWordT5,
-    tokenizer: Any,
+    word_lm: MotionWordT5 | None,
+    tokenizer: Any | None,
     *,
+    lattice_decoder: Any | None = None,
     device: torch.device | str = "cpu",
     elevation_deg: float = 72.0,
     max_phrases: int = 25,
     event_threshold: float = 0.18,
+    lattice_event_threshold: float = 0.25,
     tap_eval_threshold: float = 0.30,
     same_finger_min_gap: int = 4,
     key_temp: float = 1.0,
     lambda_ctc: float = 0.25,
+    max_examples: int = 10,
 ) -> dict[str, Any]:
-    """Evaluate real unsynthesized continuous `How We Type` phrases at Desk View 72°."""
+    """Evaluate real unsynthesized continuous `How We Type` phrases at 60 Hz (`[::4]`), 72°."""
     from research.sim_v1.noise import CameraNoiseConfig, observe
 
     dev = torch.device(device)
     motion_model.to(dev).eval()
-    word_lm.to(dev).eval()
+    if word_lm is not None:
+        word_lm.to(dev).eval()
 
     npz_candidates = (
         Path("outputs/reference") / f"{donor}.npz",
@@ -656,23 +710,13 @@ def evaluate_real_hwt_phrases(
                 break
         if not valid_phrase or not (15 <= len(chars) <= 50):
             continue
-        f_start = max(0, int(frames_arr[idxs[0]]) - 12)
-        f_end = min(int(world_all.shape[0]), int(frames_arr[idxs[-1]]) + 12)
-        if f_end - f_start < 20:
-            continue
-        w_slice = world_all[f_start:f_end].astype(np.float32)
-        if not np.all(np.isfinite(w_slice)):
-            continue
-        v_slice = valid_all[f_start:f_end].all(axis=-1)  # (T, 2)
-        phrases.append(
-            {
-                "text": "".join(chars),
-                "world": w_slice,
-                "present": v_slice,
-                "gt_peaks": np.array([int(frames_arr[i]) - f_start for i in idxs], dtype=np.int32),
-                "gt_fingers": np.array([int(fingers_arr[i]) for i in idxs], dtype=np.int32),
-            }
+        ph_60 = _hwt_240_to_60_phrase(
+            world_all, valid_all, frames_arr, fingers_arr, idxs, pad_240=48
         )
+        if ph_60 is None:
+            continue
+        ph_60["text"] = "".join(chars)
+        phrases.append(ph_60)
         if len(phrases) >= max_phrases:
             break
 
@@ -689,9 +733,9 @@ def evaluate_real_hwt_phrases(
         skip_prob=0.0,
     )
 
-    a_cer = a_wer = d_cer = d_wer = 0.0
+    a_cer = a_wer = d_cer = d_wer = e_cer = e_wer = f_cer = f_wer = 0.0
     fok = ftot = tp = fp = fn = 0
-    examples: list[dict[str, str]] = []
+    examples: list[dict[str, Any]] = []
 
     for ph in phrases:
         world = ph["world"]
@@ -736,8 +780,8 @@ def evaluate_real_hwt_phrases(
             key_gate=1.0,
             key_temp=key_temp,
         )
-        cands_d = (
-            word_lm.decode_word_candidates(
+        if word_lm is not None and tokenizer is not None and descs.shape[0] > 0:
+            cands_d = word_lm.decode_word_candidates(
                 tokenizer,
                 "",
                 descs,
@@ -747,25 +791,83 @@ def evaluate_real_hwt_phrases(
                 lambda_ctc=lambda_ctc,
                 device=dev,
             )
-            if descs.shape[0] > 0
-            else []
-        )
-        pred_d = cands_d[0] if cands_d else ""
+            pred_d = cands_d[0] if cands_d else ""
+        else:
+            pred_d = ""
+
+        pred_e = pred_f = ""
+        drift_info: dict[str, Any] = {}
+        if lattice_decoder is not None:
+            lat_evs = detect_per_finger_taps(
+                ftap_p,
+                fcls_p,
+                key_l,
+                threshold=lattice_event_threshold,
+                same_finger_min_gap=same_finger_min_gap,
+            )
+            if lat_evs:
+                kp33 = np.stack(
+                    [key_logits_to_printable_probs(e["key_logits"]) for e in lat_evs],
+                    axis=0,
+                )
+                efp = np.stack([e["event_finger_probs"] for e in lat_evs], axis=0)
+                tp_arr = np.array([float(e["tap_prob"]) for e in lat_evs], dtype=np.float32)
+                t_sub = np.array([float(e["t_sub"]) for e in lat_evs], dtype=np.float32)
+                dt_arr = np.empty_like(t_sub)
+                dt_arr[0] = 12.0
+                if len(t_sub) > 1:
+                    dt_arr[1:] = np.maximum(t_sub[1:] - t_sub[:-1], 0.5)
+                res_e = lattice_decoder.decode(
+                    kp33,
+                    efp,
+                    tp_arr,
+                    dt_arr,
+                    ctc_log_probs=ctc_lp,
+                    enable_drift=False,
+                    top_k=1,
+                )
+                res_f = lattice_decoder.decode(
+                    kp33,
+                    efp,
+                    tp_arr,
+                    dt_arr,
+                    ctc_log_probs=ctc_lp,
+                    enable_drift=True,
+                    top_k=1,
+                )
+                pred_e = res_e["text"]
+                pred_f = res_f["text"]
+                drift_info = {
+                    "delta_l": res_f["delta_l"],
+                    "delta_r": res_f["delta_r"],
+                    "w_strict": res_f["w_strict"],
+                }
+
         ref = ph["text"].lower()
         a_cer += compute_cer(pred_a, ref)
         a_wer += compute_wer(pred_a, ref)
         d_cer += compute_cer(pred_d, ref)
         d_wer += compute_wer(pred_d, ref)
-        if len(examples) < 5:
-            examples.append({"gt": ref, "model_a": pred_a, "model_d": pred_d})
+        e_cer += compute_cer(pred_e, ref)
+        e_wer += compute_wer(pred_e, ref)
+        f_cer += compute_cer(pred_f, ref)
+        f_wer += compute_wer(pred_f, ref)
+        if len(examples) < max_examples:
+            ex: dict[str, Any] = {"gt": ref, "model_a": pred_a, "model_d": pred_d}
+            if lattice_decoder is not None:
+                ex["model_e"] = pred_e
+                ex["model_f"] = pred_f
+                ex.update(drift_info)
+            examples.append(ex)
 
     n = max(len(phrases), 1)
     prec = tp / max(tp + fp, 1)
     rec = tp / max(tp + fn, 1)
     f1 = 2.0 * prec * rec / max(prec + rec, 1e-8)
-    return {
+    out_d: dict[str, Any] = {
         "donor": donor,
         "elevation_deg": elevation_deg,
+        "fps": 60,
         "num_phrases": len(phrases),
         "model_a_cer": round(a_cer / n, 4),
         "model_a_wer": round(a_wer / n, 4),
@@ -777,6 +879,12 @@ def evaluate_real_hwt_phrases(
         "finger_acc": round(fok / max(ftot, 1), 4),
         "examples": examples,
     }
+    if lattice_decoder is not None:
+        out_d["model_e_cer"] = round(e_cer / n, 4)
+        out_d["model_e_wer"] = round(e_wer / n, 4)
+        out_d["model_f_cer"] = round(f_cer / n, 4)
+        out_d["model_f_wer"] = round(f_wer / n, 4)
+    return out_d
 
 
 def benchmark_local_latency(
