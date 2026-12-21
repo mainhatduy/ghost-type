@@ -279,11 +279,6 @@ private func runStream(deviceID: String?, fps: Int, quality: Float) -> Int32 {
 
     let session = AVCaptureSession()
     session.beginConfiguration()
-    if session.canSetSessionPreset(.hd1280x720) {
-        session.sessionPreset = .hd1280x720
-    } else if session.canSetSessionPreset(.high) {
-        session.sessionPreset = .high
-    }
 
     let input: AVCaptureDeviceInput
     do {
@@ -329,6 +324,12 @@ private func runStream(deviceID: String?, fps: Int, quality: Float) -> Int32 {
         return 1
     }
     session.addOutput(output)
+
+    if session.canSetSessionPreset(.hd1280x720) {
+        session.sessionPreset = .hd1280x720
+    } else if session.canSetSessionPreset(.high) {
+        session.sessionPreset = .high
+    }
     session.commitConfiguration()
 
     configureFrameRate(device: selectedDevice, targetFPS: fps)

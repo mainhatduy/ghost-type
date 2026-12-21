@@ -439,7 +439,6 @@ function startNativeCamera(deviceId) {
   state.nativeHasFrame = false;
   state.nativeFrameBusy = false;
   state.nativeIntentionalClose = false;
-  state.lastDetectTs = 0;
   state.running = true;
   state.fpsFrames = 0;
   state.fpsStart = performance.now();
@@ -577,7 +576,6 @@ async function startCamera() {
 
   state.running = true;
   state.lastVideoTime = -1;
-  state.lastDetectTs = 0;
   state.fpsFrames = 0;
   state.fpsStart = performance.now();
   els.toggleCamera.textContent = "Stop";
@@ -869,7 +867,9 @@ function bindEvents() {
 
   if (navigator.mediaDevices && typeof navigator.mediaDevices.addEventListener === "function") {
     navigator.mediaDevices.addEventListener("devicechange", () => {
-      listCameras(getActiveDeviceId(state.stream)).catch(() => {});
+      listCameras(state.nativeMode ? els.cameraSelect.value : getActiveDeviceId(state.stream)).catch(
+        () => {}
+      );
     });
   }
 }
