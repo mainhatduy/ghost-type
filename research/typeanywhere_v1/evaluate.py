@@ -24,12 +24,17 @@ from research.typeanywhere_v1.dataset import (
     TOKEN_TO_PRINTABLE_IDX,
 )
 from research.typeanywhere_v1.features import PER_HAND_DIM, extract_motion_features
-from research.typeanywhere_v1.motion_model import CausalMotionConformer
+from research.typeanywhere_v1.motion_model import CausalMotionConformer, detect_per_finger_taps
 from research.typeanywhere_v1.pipeline import (
     DEFAULT_MODEL_DIR,
     GhostTypeNeuralDecoder,
     key_logits_to_printable_probs,
     load_trained_models,
+)
+from research.typeanywhere_v1.word_lm_decoder import (
+    MotionWordT5,
+    build_event_descriptor,
+    extract_event_kinematics,
 )
 
 # Home-row default key for Baseline 0 (heuristic palm-local tap + home-key rule)
@@ -350,6 +355,430 @@ def _record_metric(
     bucket["by_elev"][elev]["n"] += 1
 
 
+def extract_soft_events_from_outputs(
+    feats: np.ndarray,
+    ftap_probs: np.ndarray,
+    fcls_probs: np.ndarray,
+    key_logits: np.ndarray,
+    *,
+    event_threshold: float = 0.18,
+    same_finger_min_gap: int = 4,
+    key_gate: float = 1.0,
+    key_temp: float = 1.0,
+) -> tuple[list[dict[str, Any]], np.ndarray]:
+    """Detect per-finger soft motion events and pack `(M, 64)` descriptors."""
+    events = detect_per_finger_taps(
+        ftap_probs,
+        fcls_probs,
+        key_logits,
+        threshold=event_threshold,
+        same_finger_min_gap=same_finger_min_gap,
+    )
+    if not events:
+        return [], np.zeros((0, 64), dtype=np.float32)
+
+    descs: list[np.ndarray] = []
+    prev_t = float(events[0]["t_sub"])
+    for ev in events:
+        dt_f = max(float(ev["t_sub"]) - prev_t, 0.0)
+        prev_t = float(ev["t_sub"])
+        kin = extract_event_kinematics(feats, ev["frame"], ev["finger_id"], dt_f)
+        kp33 = key_logits_to_printable_probs(ev["key_logits"])
+        desc = build_event_descriptor(
+            ev["event_finger_probs"],
+            ev["finger_tap_probs"],
+            kp33,
+            kin,
+            key_gate=key_gate,
+            key_temp=key_temp,
+        )
+        descs.append(desc)
+    return events, np.stack(descs, axis=0)
+
+
+@torch.no_grad()
+def evaluate_v2_split(
+    data_dir: Path | str,
+    split: str,
+    motion_model: CausalMotionConformer,
+    word_lm: MotionWordT5,
+    tokenizer: Any,
+    *,
+    device: torch.device | str = "cpu",
+    event_threshold: float = 0.18,
+    tap_eval_threshold: float = 0.30,
+    same_finger_min_gap: int = 4,
+    key_temp: float = 1.0,
+    lambda_ctc: float = 0.25,
+    num_beams: int = 4,
+    max_episodes: int | None = None,
+) -> dict[str, Any]:
+    """Evaluate Baseline 0, Model A/B/C/D (v2) on a locked donor-disjoint split."""
+    ddir = Path(data_dir)
+    dev = torch.device(device)
+    manifest = json.loads((ddir / "manifest.json").read_text(encoding="utf-8"))
+    records: list[dict[str, Any]] = manifest["splits"][split]
+    if max_episodes is not None:
+        records = records[:max_episodes]
+
+    motion_model.to(dev).eval()
+    word_lm.to(dev).eval()
+
+    model_names = (
+        "baseline_0",
+        "model_a_ctc_v2",
+        "model_b_word_t5_pure",
+        "model_c_word_t5_fused",
+        "model_d_ghosttype_v2",
+    )
+    agg: dict[str, dict[str, Any]] = {
+        m: {
+            "cer_sum": 0.0,
+            "wer_sum": 0.0,
+            "n": 0,
+            "tp": 0,
+            "fp": 0,
+            "fn": 0,
+            "f_ok": 0,
+            "f_tot": 0,
+            "by_style": defaultdict(lambda: {"cer_sum": 0.0, "wer_sum": 0.0, "n": 0}),
+            "by_elev": defaultdict(lambda: {"cer_sum": 0.0, "wer_sum": 0.0, "n": 0}),
+        }
+        for m in model_names
+    }
+
+    for rec in records:
+        ref = rec["text"].lower()
+        style = rec["style_bucket"]
+        elev = rec["elevation_bucket"]
+        with np.load(ddir / rec["path"], allow_pickle=False) as d:
+            landmarks = d["landmarks"]
+            hand_present = d["hand_present"]
+            gt_peaks = d["frame_peak"]
+            gt_fingers = d["finger_id"]
+
+        feats = extract_motion_features(landmarks, hand_present)
+
+        # Baseline 0
+        b_peaks, b_fingers, b_text = heuristic_baseline_decode(feats)
+        tp0, fp0, fn0, fok0, ftot0 = match_peaks_and_score(b_peaks, gt_peaks, b_fingers, gt_fingers)
+        _record_metric(agg["baseline_0"], b_text, ref, style, elev, tp0, fp0, fn0, fok0, ftot0)
+
+        # Stage 1 v2 forward
+        x = torch.from_numpy(feats).unsqueeze(0).to(dev)
+        out = motion_model(x)
+        ctc_logits = out["ctc_logits"][0].float()
+        ctc_lp = F.log_softmax(ctc_logits, dim=-1)
+        ctc_np = ctc_logits.cpu().numpy()
+        ftap_probs = torch.sigmoid(out["finger_tap_logits"][0]).float().cpu().numpy()
+        fcls_probs = F.softmax(out["finger_logits"][0].float(), dim=-1).cpu().numpy()
+        key_logits = out["key_logits"][0].float().cpu().numpy()
+
+        # Per-finger tap metrics (zero cross-finger suppression)
+        tap_events = detect_per_finger_taps(
+            ftap_probs,
+            fcls_probs,
+            key_logits,
+            threshold=tap_eval_threshold,
+            same_finger_min_gap=same_finger_min_gap,
+        )
+        pred_peaks = [int(e["frame"]) for e in tap_events]
+        pred_fingers = [int(e["finger_id"]) for e in tap_events]
+        tp, fp, fn, fok, ftot = match_peaks_and_score(
+            pred_peaks, gt_peaks, pred_fingers, gt_fingers
+        )
+
+        # Model A (v2): greedy CTC
+        ctc_text = greedy_ctc_decode(ctc_np)
+        _record_metric(agg["model_a_ctc_v2"], ctc_text, ref, style, elev, tp, fp, fn, fok, ftot)
+
+        # Soft high-recall events for Word-Level T5
+        _, desc_pure = extract_soft_events_from_outputs(
+            feats,
+            ftap_probs,
+            fcls_probs,
+            key_logits,
+            event_threshold=event_threshold,
+            same_finger_min_gap=same_finger_min_gap,
+            key_gate=0.0,
+            key_temp=key_temp,
+        )
+        _, desc_fused = extract_soft_events_from_outputs(
+            feats,
+            ftap_probs,
+            fcls_probs,
+            key_logits,
+            event_threshold=event_threshold,
+            same_finger_min_gap=same_finger_min_gap,
+            key_gate=1.0,
+            key_temp=key_temp,
+        )
+
+        if desc_fused.shape[0] > 0:
+            cands_b = word_lm.decode_word_candidates(
+                tokenizer,
+                "",
+                desc_pure,
+                ctc_log_probs=None,
+                num_beams=num_beams,
+                top_k=1,
+                lambda_ctc=0.0,
+                device=dev,
+            )
+            text_b = cands_b[0] if cands_b else ""
+
+            cands_c = word_lm.decode_word_candidates(
+                tokenizer,
+                "",
+                desc_fused,
+                ctc_log_probs=None,
+                num_beams=num_beams,
+                top_k=1,
+                lambda_ctc=0.0,
+                device=dev,
+            )
+            text_c = cands_c[0] if cands_c else ""
+
+            cands_d = word_lm.decode_word_candidates(
+                tokenizer,
+                "",
+                desc_fused,
+                ctc_log_probs=ctc_lp,
+                num_beams=num_beams,
+                top_k=1,
+                lambda_ctc=lambda_ctc,
+                device=dev,
+            )
+            text_d = cands_d[0] if cands_d else ""
+        else:
+            text_b = text_c = text_d = ""
+
+        _record_metric(agg["model_b_word_t5_pure"], text_b, ref, style, elev, tp, fp, fn, fok, ftot)
+        _record_metric(
+            agg["model_c_word_t5_fused"], text_c, ref, style, elev, tp, fp, fn, fok, ftot
+        )
+        _record_metric(agg["model_d_ghosttype_v2"], text_d, ref, style, elev, tp, fp, fn, fok, ftot)
+
+    summary: dict[str, Any] = {"split": split, "num_episodes": len(records), "models": {}}
+    for m in model_names:
+        a = agg[m]
+        n = max(a["n"], 1)
+        prec = a["tp"] / max(a["tp"] + a["fp"], 1)
+        rec_s = a["tp"] / max(a["tp"] + a["fn"], 1)
+        f1 = 2.0 * prec * rec_s / max(prec + rec_s, 1e-8)
+        summary["models"][m] = {
+            "cer": round(a["cer_sum"] / n, 4),
+            "wer": round(a["wer_sum"] / n, 4),
+            "tap_precision": round(prec, 4),
+            "tap_recall": round(rec_s, 4),
+            "tap_f1": round(f1, 4),
+            "finger_acc": round(a["f_ok"] / max(a["f_tot"], 1), 4),
+            "by_style": {
+                k: {
+                    "cer": round(v["cer_sum"] / max(v["n"], 1), 4),
+                    "wer": round(v["wer_sum"] / max(v["n"], 1), 4),
+                    "n": v["n"],
+                }
+                for k, v in sorted(a["by_style"].items())
+            },
+            "by_elevation": {
+                k: {
+                    "cer": round(v["cer_sum"] / max(v["n"], 1), 4),
+                    "wer": round(v["wer_sum"] / max(v["n"], 1), 4),
+                    "n": v["n"],
+                }
+                for k, v in sorted(a["by_elev"].items())
+            },
+        }
+    return summary
+
+
+@torch.no_grad()
+def evaluate_real_hwt_phrases(
+    donor: str,
+    motion_model: CausalMotionConformer,
+    word_lm: MotionWordT5,
+    tokenizer: Any,
+    *,
+    device: torch.device | str = "cpu",
+    elevation_deg: float = 72.0,
+    max_phrases: int = 25,
+    event_threshold: float = 0.18,
+    tap_eval_threshold: float = 0.30,
+    same_finger_min_gap: int = 4,
+    key_temp: float = 1.0,
+    lambda_ctc: float = 0.25,
+) -> dict[str, Any]:
+    """Evaluate real unsynthesized continuous `How We Type` phrases at Desk View 72°."""
+    from research.sim_v1.noise import CameraNoiseConfig, observe
+
+    dev = torch.device(device)
+    motion_model.to(dev).eval()
+    word_lm.to(dev).eval()
+
+    npz_candidates = (
+        Path("outputs/reference") / f"{donor}.npz",
+        Path("/app/outputs/reference") / f"{donor}.npz",
+        Path("/vol/reference") / f"{donor}.npz",
+    )
+    npz_path = next((p for p in npz_candidates if p.exists()), None)
+    if npz_path is None:
+        return {"donor": donor, "num_phrases": 0, "examples": []}
+
+    with np.load(npz_path, allow_pickle=False) as d:
+        world_all = d["world"]  # (T, 2, 21, 3)
+        valid_all = d["valid"]  # (T, 2, 21)
+        frames_arr = d["frame"]  # (N,)
+        tokens_arr = d["token"]  # (N,)
+        fingers_arr = d["finger"]  # (N,)
+        phrase_arr = d["phrase"]  # (N,)
+
+    # Group real continuous human phrases (15..50 chars, no backspace, finite world frames)
+    by_pid: dict[int, list[int]] = defaultdict(list)
+    for idx, pid in enumerate(phrase_arr):
+        by_pid[int(pid)].append(idx)
+
+    phrases: list[dict[str, Any]] = []
+    for pid in sorted(by_pid.keys()):
+        idxs = sorted(by_pid[pid], key=lambda i: int(frames_arr[i]))
+        toks = [str(tokens_arr[i]).lower() for i in idxs]
+        if any(t in ("backspace", "bksp", "delete", "enter", "return") for t in toks):
+            continue
+        chars: list[str] = []
+        valid_phrase = True
+        for t in toks:
+            if t == "space":
+                chars.append(" ")
+            elif len(t) == 1:
+                chars.append(t)
+            else:
+                valid_phrase = False
+                break
+        if not valid_phrase or not (15 <= len(chars) <= 50):
+            continue
+        f_start = max(0, int(frames_arr[idxs[0]]) - 12)
+        f_end = min(int(world_all.shape[0]), int(frames_arr[idxs[-1]]) + 12)
+        if f_end - f_start < 20:
+            continue
+        w_slice = world_all[f_start:f_end].astype(np.float32)
+        if not np.all(np.isfinite(w_slice)):
+            continue
+        v_slice = valid_all[f_start:f_end].all(axis=-1)  # (T, 2)
+        phrases.append(
+            {
+                "text": "".join(chars),
+                "world": w_slice,
+                "present": v_slice,
+                "gt_peaks": np.array([int(frames_arr[i]) - f_start for i in idxs], dtype=np.int32),
+                "gt_fingers": np.array([int(fingers_arr[i]) for i in idxs], dtype=np.int32),
+            }
+        )
+        if len(phrases) >= max_phrases:
+            break
+
+    rng = np.random.default_rng(20261221 + int(donor))
+    cfg = CameraNoiseConfig(
+        elevation_deg=elevation_deg,
+        azimuth_deg=0.0,
+        camera_distance=0.52,
+        sigma_xy=0.0015,
+        sigma_z=0.0045,
+        frame_dropout_prob=0.0,
+        landmark_dropout_prob=0.0,
+        handedness_flicker_prob=0.0,
+        skip_prob=0.0,
+    )
+
+    a_cer = a_wer = d_cer = d_wer = 0.0
+    fok = ftot = tp = fp = fn = 0
+    examples: list[dict[str, str]] = []
+
+    for ph in phrases:
+        world = ph["world"]
+        base_present = ph.get("present", np.ones((world.shape[0], 2), dtype=bool))
+        lm, pres, _, _ = observe(world, base_present, rng, cfg)
+        feats = extract_motion_features(lm, pres)
+        x = torch.from_numpy(feats).unsqueeze(0).to(dev)
+        out = motion_model(x)
+        ctc_logits = out["ctc_logits"][0].float()
+        ctc_lp = F.log_softmax(ctc_logits, dim=-1)
+        pred_a = greedy_ctc_decode(ctc_logits.cpu().numpy())
+        ftap_p = torch.sigmoid(out["finger_tap_logits"][0]).float().cpu().numpy()
+        fcls_p = F.softmax(out["finger_logits"][0].float(), dim=-1).cpu().numpy()
+        key_l = out["key_logits"][0].float().cpu().numpy()
+
+        evs = detect_per_finger_taps(
+            ftap_p,
+            fcls_p,
+            key_l,
+            threshold=tap_eval_threshold,
+            same_finger_min_gap=same_finger_min_gap,
+        )
+        t_i, fp_i, fn_i, ok_i, tot_i = match_peaks_and_score(
+            [e["frame"] for e in evs],
+            ph["gt_peaks"],
+            [e["finger_id"] for e in evs],
+            ph["gt_fingers"],
+        )
+        tp += t_i
+        fp += fp_i
+        fn += fn_i
+        fok += ok_i
+        ftot += tot_i
+
+        _, descs = extract_soft_events_from_outputs(
+            feats,
+            ftap_p,
+            fcls_p,
+            key_l,
+            event_threshold=event_threshold,
+            same_finger_min_gap=same_finger_min_gap,
+            key_gate=1.0,
+            key_temp=key_temp,
+        )
+        cands_d = (
+            word_lm.decode_word_candidates(
+                tokenizer,
+                "",
+                descs,
+                ctc_log_probs=ctc_lp,
+                num_beams=4,
+                top_k=1,
+                lambda_ctc=lambda_ctc,
+                device=dev,
+            )
+            if descs.shape[0] > 0
+            else []
+        )
+        pred_d = cands_d[0] if cands_d else ""
+        ref = ph["text"].lower()
+        a_cer += compute_cer(pred_a, ref)
+        a_wer += compute_wer(pred_a, ref)
+        d_cer += compute_cer(pred_d, ref)
+        d_wer += compute_wer(pred_d, ref)
+        if len(examples) < 5:
+            examples.append({"gt": ref, "model_a": pred_a, "model_d": pred_d})
+
+    n = max(len(phrases), 1)
+    prec = tp / max(tp + fp, 1)
+    rec = tp / max(tp + fn, 1)
+    f1 = 2.0 * prec * rec / max(prec + rec, 1e-8)
+    return {
+        "donor": donor,
+        "elevation_deg": elevation_deg,
+        "num_phrases": len(phrases),
+        "model_a_cer": round(a_cer / n, 4),
+        "model_a_wer": round(a_wer / n, 4),
+        "model_d_cer": round(d_cer / n, 4),
+        "model_d_wer": round(d_wer / n, 4),
+        "tap_precision": round(prec, 4),
+        "tap_recall": round(rec, 4),
+        "tap_f1": round(f1, 4),
+        "finger_acc": round(fok / max(ftot, 1), 4),
+        "examples": examples,
+    }
+
+
 def benchmark_local_latency(
     model_dir: Path | str = DEFAULT_MODEL_DIR,
     *,
@@ -357,7 +786,7 @@ def benchmark_local_latency(
     warmup: int = 20,
     device: str = "auto",
 ) -> dict[str, Any]:
-    """Measure streaming per-frame `step()` latency p50/p95 ms on this machine."""
+    """Measure streaming per-frame `step()` latency split by non-tap vs tap-decode."""
     decoder = GhostTypeNeuralDecoder.from_checkpoint_dir(model_dir, device=device)
     rng = np.random.default_rng(1234)
     landmarks = rng.uniform(0.25, 0.75, size=(num_frames, 2, 21, 3)).astype(np.float32)
@@ -369,20 +798,42 @@ def benchmark_local_latency(
 
     decoder.reset_stream()
     decoder.clear_all()
-    times_ms: list[float] = []
+    all_ms: list[float] = []
+    nontap_ms: list[float] = []
+    tap_ms: list[float] = []
     for i in range(num_frames):
         t0 = time.perf_counter()
-        decoder.step(landmarks[i], present[i])
-        times_ms.append((time.perf_counter() - t0) * 1000.0)
+        res = decoder.step(landmarks[i], present[i])
+        dt = (time.perf_counter() - t0) * 1000.0
+        all_ms.append(dt)
+        if res.tap_detected:
+            tap_ms.append(dt)
+        else:
+            nontap_ms.append(dt)
 
-    arr = np.asarray(times_ms, dtype=np.float64)
+    def _stats(vals: list[float]) -> dict[str, float]:
+        if not vals:
+            return {"count": 0, "p50_ms": 0.0, "p95_ms": 0.0, "mean_ms": 0.0, "max_ms": 0.0}
+        a = np.asarray(vals, dtype=np.float64)
+        return {
+            "count": int(a.size),
+            "p50_ms": round(float(np.percentile(a, 50)), 3),
+            "p95_ms": round(float(np.percentile(a, 95)), 3),
+            "mean_ms": round(float(np.mean(a)), 3),
+            "max_ms": round(float(np.max(a)), 3),
+        }
+
+    arr = np.asarray(all_ms, dtype=np.float64)
     return {
         "device": str(decoder.device),
+        "is_v2_word_lm": decoder.is_v2_word_lm,
         "num_frames": num_frames,
         "p50_ms": round(float(np.percentile(arr, 50)), 3),
         "p95_ms": round(float(np.percentile(arr, 95)), 3),
         "mean_ms": round(float(np.mean(arr)), 3),
         "max_ms": round(float(np.max(arr)), 3),
+        "non_tap": _stats(nontap_ms),
+        "tap_decode": _stats(tap_ms),
     }
 
 

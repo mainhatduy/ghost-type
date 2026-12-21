@@ -36,19 +36,22 @@ DIGIT_BEND_TRIPLES: tuple[tuple[int, int, int], ...] = (
     (PINKY_PIP, PINKY_DIP, PINKY_TIP),
 )
 
-# Per-hand feature layout (246 floats):
-#   pts_local / 1.8:            21 * 3 = 63
-#   vel_1step / (dt * 8.0):     21 * 3 = 63
-#   vel_2step / (2 * dt * 8.0): 21 * 3 = 63
-#   wrist_vel / 4.0:                     3
-#   wrist_disp / 1.5:                    3
-#   bends:                              15
-#   bend_vel / (dt * 8.0):              15
-#   jvalid:                             21
-# Two hands (2 * 246 = 492) + inter-hand wrist vector (3) = 495
-PER_HAND_DIM = 246
+# Per-hand feature layout (309 floats):
+#   pts_local / 1.8:            21 * 3 = 63  (offset   0.. 63)
+#   vel_1step / (dt * 8.0):     21 * 3 = 63  (offset  63..126)
+#   vel_2step / (2 * dt * 8.0): 21 * 3 = 63  (offset 126..189)
+#   wrist_vel / 4.0:                     3   (offset 189..192)
+#   wrist_disp / 1.5:                    3   (offset 192..195)
+#   bends:                              15   (offset 195..210)
+#   bend_vel / (dt * 8.0):              15   (offset 210..225)
+#   jvalid:                             21   (offset 225..246)
+#   pts_dev / 0.6:              21 * 3 = 63  (offset 246..309)
+# Two hands (2 * 309 = 618) + inter-hand wrist vector (3) = 621
+PER_HAND_DIM = 309
+PTS_DEV_OFFSET = 246
+WRIST_DISP_OFFSET = 192
 INTER_HAND_DIM = 3
-FEATURE_DIM = 2 * PER_HAND_DIM + INTER_HAND_DIM  # 495
+FEATURE_DIM = 2 * PER_HAND_DIM + INTER_HAND_DIM  # 621
 
 _EPS = 1e-6
 _FEAT_CLAMP = 4.0
@@ -167,6 +170,7 @@ class PalmInvariantMotionFeatures:
         ema_alpha: float = 0.35,
         z_ema_alpha: float = 0.45,
         home_alpha: float = 0.012,
+        rest_alpha: float = 0.015,
         mirrored: bool = False,
     ) -> None:
         self.aspect_ratio = float(aspect_ratio)
@@ -175,6 +179,7 @@ class PalmInvariantMotionFeatures:
         self.ema_alpha = float(ema_alpha)
         self.z_ema_alpha = float(z_ema_alpha)
         self.home_alpha = float(home_alpha)
+        self.rest_alpha = float(rest_alpha)
         self.mirrored = bool(mirrored)
         self.reset()
 
@@ -184,6 +189,7 @@ class PalmInvariantMotionFeatures:
         self._ema_scale: list[float | None] = [None, None]
         self._ema_local_z: list[np.ndarray | None] = [None, None]
         self._ema_wrist_home: list[np.ndarray | None] = [None, None]
+        self._ema_local_rest: list[np.ndarray | None] = [None, None]
         self._prev_wrist: list[np.ndarray | None] = [None, None]
         self._prev_local_pos: list[np.ndarray | None] = [None, None]
         self._prev2_local_pos: list[np.ndarray | None] = [None, None]
@@ -379,7 +385,21 @@ class PalmInvariantMotionFeatures:
             self._prev_local_pos[h] = pts_local.copy()
             self._prev_bends[h] = bends.copy()
 
-            # Pack 246 unit-scaled O(1) features
+            # Slow causal per-joint resting pose EMA for static-bias-canceled reach deviation
+            if self._ema_local_rest[h] is None:
+                self._ema_local_rest[h] = pts_local.copy()
+            else:
+                ra = self.rest_alpha
+                self._ema_local_rest[h] = (
+                    (1.0 - ra) * self._ema_local_rest[h] + ra * pts_local
+                ).astype(np.float32)
+            pts_dev = np.clip(
+                (pts_local - self._ema_local_rest[h]) / 0.6,
+                -_FEAT_CLAMP,
+                _FEAT_CLAMP,
+            ).reshape(-1)
+
+            # Pack 309 unit-scaled O(1) features
             pos_scaled = np.clip(pts_local / 1.8, -_FEAT_CLAMP, _FEAT_CLAMP).reshape(-1)
             vel1_scaled = np.clip(vel1, -_FEAT_CLAMP, _FEAT_CLAMP).reshape(-1)
             vel2_scaled = np.clip(vel2, -_FEAT_CLAMP, _FEAT_CLAMP).reshape(-1)
@@ -403,6 +423,8 @@ class PalmInvariantMotionFeatures:
             feat[cursor : cursor + 15] = bvel_scaled
             cursor += 15
             feat[cursor : cursor + 21] = jvalid
+            cursor += 21
+            feat[cursor : cursor + 63] = pts_dev
 
         # Inter-hand wrist vector in mean palm basis when both hands are valid.
         # Construct mean_basis from summed distal axes (e_y) and summed palmar normals (e_z)

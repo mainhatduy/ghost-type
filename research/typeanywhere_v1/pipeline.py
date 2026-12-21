@@ -1,4 +1,4 @@
-"""Streaming GhostTypeNeuralDecoder combining Conformer + TypeAnywhere decoder."""
+"""Streaming GhostTypeNeuralDecoder supporting v2 MotionWordT5 + v1 MotionBertForTyping."""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ from typing import Any
 import numpy as np
 import torch
 import torch.nn.functional as F
-from transformers import BertConfig
+from transformers import BertConfig, T5Config
 
 from research.sim_v1.keyboard import VOCAB_TOKENS
 from research.sim_v1.persona import FINGER_NAMES
@@ -25,8 +25,16 @@ from research.typeanywhere_v1.contextual_decoder import (
 from research.typeanywhere_v1.dataset import NUM_PRINTABLE_CLASSES, PRINTABLE_TOKENS
 from research.typeanywhere_v1.features import PalmInvariantMotionFeatures
 from research.typeanywhere_v1.motion_model import CausalMotionConformer, ConformerStreamState
+from research.typeanywhere_v1.word_lm_decoder import (
+    DEFAULT_T5_NAME,
+    MotionWordT5,
+    build_event_descriptor,
+    extract_event_kinematics,
+    load_t5_tokenizer,
+)
 
-DEFAULT_MODEL_DIR = Path.home() / ".cache" / "ghost-type" / "models" / "typeanywhere_v1"
+DEFAULT_MODEL_DIR = Path.home() / ".cache" / "ghost-type" / "models" / "typeanywhere_v2"
+LEGACY_V1_MODEL_DIR = Path.home() / ".cache" / "ghost-type" / "models" / "typeanywhere_v1"
 
 # Indices of non-backspace tokens inside the 34-class key_logits vector
 _PRINTABLE_KEY_INDICES = np.array(
@@ -52,6 +60,7 @@ class TapEvent:
     finger_probs: np.ndarray  # (10,)
     key_probs_33: np.ndarray  # (33,)
     raw_token: str
+    descriptor: np.ndarray | None = None  # (64,) for v2 MotionWordT5
 
 
 @dataclass
@@ -96,9 +105,11 @@ def load_trained_models(
     model_dir: Path | str = DEFAULT_MODEL_DIR,
     *,
     device: torch.device | str = "auto",
-) -> tuple[CausalMotionConformer, MotionBertForTyping, Any, dict[str, Any]]:
-    """Load trained Stage 1 + Stage 2 checkpoints and tokenizer from `model_dir`."""
+) -> tuple[CausalMotionConformer, Any, Any, dict[str, Any]]:
+    """Load trained Stage 1 + Stage 2 (v2 MotionWordT5 or v1 MotionBertForTyping) checkpoints."""
     mdir = Path(model_dir)
+    if not mdir.exists() and mdir == DEFAULT_MODEL_DIR and LEGACY_V1_MODEL_DIR.exists():
+        mdir = LEGACY_V1_MODEL_DIR
     dev = select_device(str(device)) if isinstance(device, str) else device
 
     meta_path = mdir / "metadata.json"
@@ -111,24 +122,43 @@ def load_trained_models(
     s1_ckpt = torch.load(s1_path, map_location=dev, weights_only=True)
     s1_cfg = s1_ckpt.get("config", {})
     motion_model = CausalMotionConformer(**s1_cfg).to(dev)
-    motion_model.load_state_dict(s1_ckpt["state_dict"])
+    motion_model.load_state_dict(s1_ckpt["state_dict"], strict=False)
     motion_model.eval()
 
-    # Stage 2: MotionBertForTyping
+    # Stage 2: v2 MotionWordT5 if present, else v1 MotionBertForTyping
+    t5_path = mdir / "motion_t5.pt"
+    tok_dir = mdir / "tokenizer"
+    if t5_path.exists():
+        s2_ckpt = torch.load(t5_path, map_location=dev, weights_only=True)
+        t5_cfg_dict = s2_ckpt.get("t5_config")
+        if t5_cfg_dict is not None:
+            t5_cfg = T5Config.from_dict(t5_cfg_dict)
+            lm_model: Any = MotionWordT5(t5_config=t5_cfg).to(dev)
+        else:
+            lm_model = MotionWordT5(
+                pretrained_name=s2_ckpt.get("pretrained_name", DEFAULT_T5_NAME)
+            ).to(dev)
+        lm_model.load_state_dict(s2_ckpt["state_dict"])
+        lm_model.eval()
+        tokenizer = (
+            load_t5_tokenizer(str(tok_dir))
+            if tok_dir.exists()
+            else load_t5_tokenizer(s2_ckpt.get("pretrained_name", DEFAULT_T5_NAME))
+        )
+        return motion_model, lm_model, tokenizer, meta
+
     s2_path = mdir / "motion_bert.pt"
     s2_ckpt = torch.load(s2_path, map_location=dev, weights_only=True)
     bert_cfg_dict = s2_ckpt.get("bert_config")
     if bert_cfg_dict is not None:
         bert_cfg = BertConfig.from_dict(bert_cfg_dict)
-        bert_model = MotionBertForTyping(bert_config=bert_cfg).to(dev)
+        bert_model: Any = MotionBertForTyping(bert_config=bert_cfg).to(dev)
     else:
         bert_name = s2_ckpt.get("pretrained_name", DEFAULT_BERT_NAME)
         bert_model = MotionBertForTyping(pretrained_name=bert_name).to(dev)
     bert_model.load_state_dict(s2_ckpt["state_dict"])
     bert_model.eval()
 
-    # Tokenizer (local saved copy if available, else HuggingFace name)
-    tok_dir = mdir / "tokenizer"
     tokenizer = (
         load_bert_tokenizer(str(tok_dir))
         if tok_dir.exists()
@@ -138,33 +168,43 @@ def load_trained_models(
 
 
 class GhostTypeNeuralDecoder:
-    """Streaming keyboard-free decoder using causal Conformer + TypeAnywhere BERT."""
+    """Streaming keyboard-free decoder using Conformer + MotionWordT5 (v2) or BERT (v1)."""
 
     def __init__(
         self,
         motion_model: CausalMotionConformer,
-        bert_model: MotionBertForTyping,
+        bert_model: Any,
         tokenizer: Any | None = None,
         *,
         device: torch.device | str = "cpu",
-        tap_threshold: float = 0.50,
-        min_tap_gap_frames: int = 5,
+        tap_threshold: float = 0.25,
+        event_threshold: float | None = None,
+        min_tap_gap_frames: int = 4,
         aspect_ratio: float = 16.0 / 9.0,
         fps: float = 60.0,
         mirrored: bool = False,
         use_key_prior: bool = True,
         prior_alpha: float = 0.20,
-        max_compose_taps: int = 48,
+        key_temp: float = 1.0,
+        lambda_ctc: float = 0.25,
+        max_compose_taps: int = 64,
+        ctc_buffer_frames: int = 360,
     ) -> None:
         self.motion_model = motion_model
         self.bert_model = bert_model
+        self.is_v2_word_lm = isinstance(bert_model, MotionWordT5)
         self.tokenizer = tokenizer
         self.device = torch.device(device)
         self.tap_threshold = float(tap_threshold)
+        self.event_threshold = (
+            float(event_threshold) if event_threshold is not None else float(tap_threshold)
+        )
         self.min_tap_gap_frames = int(min_tap_gap_frames)
         self.fps = float(fps)
         self.use_key_prior = bool(use_key_prior)
         self.prior_alpha = float(prior_alpha)
+        self.key_temp = float(key_temp)
+        self.lambda_ctc = float(lambda_ctc)
         self.max_compose_taps = int(max_compose_taps)
 
         self.motion_model.to(self.device).eval()
@@ -180,9 +220,13 @@ class GhostTypeNeuralDecoder:
             device=self.device,
         )
 
-        # 2-frame causal peak detector history: store (tap_prob, finger_probs, key_logits)
-        self._prob_hist: deque[tuple[float, np.ndarray, np.ndarray]] = deque(maxlen=3)
+        # Causal 2-frame history (store feat, tap_prob, ftap_probs, fcls_probs, key_logits)
+        self._prob_hist: deque[tuple[np.ndarray, float, np.ndarray, np.ndarray, np.ndarray]] = (
+            deque(maxlen=3)
+        )
+        self._ctc_buf: deque[torch.Tensor] = deque(maxlen=ctc_buffer_frames)
         self._last_tap_frame: int = -100
+        self._last_finger_frame: list[int] = [-100] * 10
         self._frame_idx: int = 0
 
         # Recent tap times for 3-finger simultaneous chord backspace detection
@@ -205,13 +249,16 @@ class GhostTypeNeuralDecoder:
         prior_alpha: float | None = None,
         mirrored: bool = False,
     ) -> GhostTypeNeuralDecoder:
-        motion_model, bert_model, tokenizer, meta = load_trained_models(model_dir, device=device)
+        motion_model, lm_model, tokenizer, meta = load_trained_models(model_dir, device=device)
         dev = next(motion_model.parameters()).device
+        is_v2 = isinstance(lm_model, MotionWordT5)
+        default_th = 0.18 if is_v2 else 0.35
         th = (
             float(tap_threshold)
             if tap_threshold is not None
-            else float(meta.get("optimal_tap_threshold", 0.50))
+            else float(meta.get("optimal_tap_threshold", meta.get("event_threshold", default_th)))
         )
+        ev_th = float(meta.get("event_threshold", th))
         alpha = (
             float(prior_alpha)
             if prior_alpha is not None
@@ -219,11 +266,14 @@ class GhostTypeNeuralDecoder:
         )
         return cls(
             motion_model=motion_model,
-            bert_model=bert_model,
+            bert_model=lm_model,
             tokenizer=tokenizer,
             device=dev,
             tap_threshold=th,
+            event_threshold=ev_th,
             prior_alpha=alpha,
+            key_temp=float(meta.get("optimal_key_temp", 1.0)),
+            lambda_ctc=float(meta.get("optimal_lambda_ctc", 0.25)),
             mirrored=mirrored,
         )
 
@@ -231,21 +281,26 @@ class GhostTypeNeuralDecoder:
         self.features.mirrored = bool(mirrored)
 
     def set_tap_threshold(self, threshold: float) -> None:
-        self.tap_threshold = float(np.clip(threshold, 0.05, 0.98))
+        val = float(np.clip(threshold, 0.05, 0.98))
+        self.tap_threshold = val
+        self.event_threshold = val
 
     def reset_stream(self) -> None:
         """Reset streaming feature/model state while preserving committed text."""
         self.features.reset()
         self.state = self.motion_model.init_state(batch_size=1, device=self.device)
         self._prob_hist.clear()
+        self._ctc_buf.clear()
         self._recent_taps.clear()
         self._last_tap_frame = -100
+        self._last_finger_frame = [-100] * 10
         self._frame_idx = 0
 
     def clear_compose(self) -> None:
         self.tap_buffer.clear()
         self.compose_text = ""
         self.candidates = []
+        self._ctc_buf.clear()
 
     def clear_all(self) -> None:
         self.clear_compose()
@@ -257,6 +312,27 @@ class GhostTypeNeuralDecoder:
             self.compose_text = ""
             self.candidates = []
             return
+        if self.is_v2_word_lm:
+            descs = np.stack([t.descriptor for t in self.tap_buffer if t.descriptor is not None])
+            ctc_lp = (
+                F.log_softmax(torch.stack(list(self._ctc_buf), dim=0).float(), dim=-1)
+                if self._ctc_buf
+                else None
+            )
+            cands = self.bert_model.decode_word_candidates(
+                self.tokenizer,
+                self.committed_text,
+                descs,
+                ctc_log_probs=ctc_lp,
+                num_beams=4,
+                top_k=3,
+                lambda_ctc=self.lambda_ctc,
+                device=self.device,
+            )
+            self.candidates = cands
+            self.compose_text = cands[0] if cands else ""
+            return
+
         fp = np.stack([t.finger_probs for t in self.tap_buffer], axis=0)
         kp = np.stack([t.key_probs_33 for t in self.tap_buffer], axis=0)
         prefix_ids = build_prefix_ids(
@@ -315,24 +391,45 @@ class GhostTypeNeuralDecoder:
         outputs, self.state = self.motion_model.step(feat_t, self.state)
 
         tap_prob = float(torch.sigmoid(outputs["tap_logits"][0]).item())
+        if "finger_tap_logits" in outputs:
+            ftap_probs = torch.sigmoid(outputs["finger_tap_logits"][0].float()).cpu().numpy()
+        else:
+            ftap_probs = np.full(10, tap_prob, dtype=np.float32)
         finger_probs = F.softmax(outputs["finger_logits"][0].float(), dim=-1).cpu().numpy()
         key_logits = outputs["key_logits"][0].float().cpu().numpy()
+        self._ctc_buf.append(outputs["ctc_logits"][0].detach())
 
-        self._prob_hist.append((tap_prob, finger_probs, key_logits))
+        self._prob_hist.append((feat, tap_prob, ftap_probs, finger_probs, key_logits))
 
         tap_detected = False
         tap_event: TapEvent | None = None
         backspace_chord = False
         events: list[str] = []
 
-        # Strictly causal 2-frame peak detector: check if previous frame (hist[-2])
-        # is a local maximum >= tap_threshold and separated from the last detected tap.
         if len(self._prob_hist) >= 3:
-            p_prev, _, _ = self._prob_hist[-3]
-            p_mid, f_mid, k_mid = self._prob_hist[-2]
-            p_curr, _, _ = self._prob_hist[-1]
+            _, p_prev, ft_prev, _, _ = self._prob_hist[-3]
+            feat_mid, p_mid, ft_mid, f_mid, k_mid = self._prob_hist[-2]
+            _, p_curr, ft_curr, _, _ = self._prob_hist[-1]
             peak_frame = frame_idx - 1
-            if (
+
+            # Per-finger causal peak detection with zero cross-finger suppression (v2)
+            new_taps: list[tuple[int, float, np.ndarray]] = []
+            if self.is_v2_word_lm:
+                for f in range(10):
+                    pm = float(ft_mid[f])
+                    if (
+                        pm >= self.event_threshold
+                        and pm >= float(ft_prev[f])
+                        and pm > float(ft_curr[f])
+                        and (peak_frame - self._last_finger_frame[f]) >= self.min_tap_gap_frames
+                    ):
+                        self._last_finger_frame[f] = peak_frame
+                        ft_s = float(ft_mid.sum())
+                        ft_n = ft_mid / ft_s if ft_s > 1e-8 else np.full(10, 0.1, dtype=np.float32)
+                        ev_fp = 0.5 * f_mid + 0.5 * ft_n
+                        ev_fp = (ev_fp / max(float(ev_fp.sum()), 1e-8)).astype(np.float32)
+                        new_taps.append((f, pm, ev_fp))
+            elif (
                 p_mid >= self.tap_threshold
                 and p_mid >= p_prev
                 and p_mid > p_curr
@@ -340,40 +437,61 @@ class GhostTypeNeuralDecoder:
             ):
                 self._last_tap_frame = peak_frame
                 fid = int(np.argmax(f_mid))
-                fname = FINGER_NAMES[fid]
-                self.last_finger = fname
+                new_taps.append((fid, p_mid, f_mid.astype(np.float32)))
+
+            if new_taps:
+                kp33 = key_logits_to_printable_probs(k_mid)
                 raw_key_idx = int(np.argmax(k_mid))
                 raw_token = VOCAB_TOKENS[raw_key_idx]
-                kp33 = key_logits_to_printable_probs(k_mid)
-
-                # Track recent taps for 3-finger simultaneous chord backspace (<= 35 ms)
-                self._recent_taps.append((ts, fid))
-                recent_fingers = {f for t_prev, f in self._recent_taps if (ts - t_prev) <= 0.035}
-                if _LEFT_CHORD.issubset(recent_fingers) or _RIGHT_CHORD.issubset(recent_fingers):
-                    backspace_chord = True
-                    self._recent_taps.clear()
-                    self.backspace()
-                    events.append("chord_backspace")
-                elif raw_key_idx == _BACKSPACE_KEY_IDX:
-                    self.backspace()
-                    events.append("backspace")
-                else:
-                    tap_detected = True
-                    tap_event = TapEvent(
-                        frame=peak_frame,
-                        timestamp_s=ts,
-                        finger_id=fid,
-                        finger_name=fname,
-                        tap_prob=p_mid,
-                        finger_probs=f_mid.astype(np.float32),
-                        key_probs_33=kp33,
-                        raw_token=raw_token,
-                    )
-                    self.tap_buffer.append(tap_event)
-                    if len(self.tap_buffer) > self.max_compose_taps:
-                        self.tap_buffer = self.tap_buffer[-self.max_compose_taps :]
+                for fid, prob_val, ev_fp in new_taps:
+                    fname = FINGER_NAMES[fid]
+                    self.last_finger = fname
+                    self._recent_taps.append((ts, fid))
+                    recent_fingers = {
+                        f for t_prev, f in self._recent_taps if (ts - t_prev) <= 0.035
+                    }
+                    if _LEFT_CHORD.issubset(recent_fingers) or _RIGHT_CHORD.issubset(
+                        recent_fingers
+                    ):
+                        backspace_chord = True
+                        self._recent_taps.clear()
+                        self.backspace()
+                        events.append("chord_backspace")
+                    elif not self.is_v2_word_lm and raw_key_idx == _BACKSPACE_KEY_IDX:
+                        self.backspace()
+                        events.append("backspace")
+                    else:
+                        dt_frames = float(peak_frame - self._last_tap_frame)
+                        self._last_tap_frame = peak_frame
+                        desc: np.ndarray | None = None
+                        if self.is_v2_word_lm:
+                            kin = extract_event_kinematics(feat_mid[None, :], 0, fid, dt_frames)
+                            desc = build_event_descriptor(
+                                ev_fp,
+                                ft_mid,
+                                kp33,
+                                kin,
+                                key_gate=1.0 if self.use_key_prior else 0.0,
+                                key_temp=self.key_temp,
+                            )
+                        tap_detected = True
+                        tap_event = TapEvent(
+                            frame=peak_frame,
+                            timestamp_s=ts,
+                            finger_id=fid,
+                            finger_name=fname,
+                            tap_prob=prob_val,
+                            finger_probs=ev_fp,
+                            key_probs_33=kp33,
+                            raw_token=raw_token,
+                            descriptor=desc,
+                        )
+                        self.tap_buffer.append(tap_event)
+                        if len(self.tap_buffer) > self.max_compose_taps:
+                            self.tap_buffer = self.tap_buffer[-self.max_compose_taps :]
+                        events.append(f"tap:{fname}:{PRINTABLE_TOKENS[int(np.argmax(kp33))]}")
+                if tap_detected:
                     self._redecode_compose()
-                    events.append(f"tap:{fname}:{PRINTABLE_TOKENS[int(np.argmax(kp33))]}")
 
         latency_ms = (time.perf_counter() - t0) * 1000.0
         return DecodeStepResult(

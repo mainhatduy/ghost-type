@@ -113,7 +113,7 @@ class NeuralPoCDecoder:
         *,
         model_dir: Path | str = DEFAULT_MODEL_DIR,
         device: str = "auto",
-        tap_threshold: float = 0.45,
+        tap_threshold: float | None = None,
         mirrored: bool = False,
     ) -> None:
         self.neural: GhostTypeNeuralDecoder = (

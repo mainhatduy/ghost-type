@@ -1,0 +1,64 @@
+{
+  "version": "v2",
+  "modal_profile": "redboyvn1789",
+  "gpu": "L40S",
+  "precision": "bf16",
+  "seed": 20261221,
+  "feature_dim": 621,
+  "per_hand_dim": 309,
+  "stage1": {
+    "model": "CausalMotionConformer",
+    "d_model": 224,
+    "n_layers": 6,
+    "n_heads": 7,
+    "attn_window": 96,
+    "conv_kernel": 9,
+    "ffn_expansion": 3,
+    "params": 5929818,
+    "per_finger_tap_head": true,
+    "ftap_pos_weight": 3.0,
+    "key_label_smoothing": 0.15,
+    "train_episodes": 3600,
+    "views_per_episode": 3,
+    "epochs": 30
+  },
+  "stage2": {
+    "model": "MotionWordT5",
+    "pretrained_name": "google/flan-t5-small",
+    "params": 77259136,
+    "event_feature_dim": 64,
+    "event_threshold": 0.18,
+    "phase_2a_pairs": 180000,
+    "phase_2a_steps": 10000,
+    "phase_2a_batch_size": 128,
+    "phase_2a_lr": 0.0003,
+    "phase_2b_sequences": 10350,
+    "phase_2b_steps": 2500,
+    "phase_2b_batch_size": 64,
+    "phase_2b_lr": 8e-05
+  },
+  "calibration": {
+    "optimal_tap_threshold": 0.35,
+    "event_threshold": 0.18,
+    "optimal_key_temp": 1.0,
+    "optimal_lambda_ctc": 0.3,
+    "lambda_ctc_sweep_val": {
+      "0.0": {
+        "cer": 0.7664,
+        "wer": 1.0961
+      },
+      "0.15": {
+        "cer": 0.7553,
+        "wer": 1.0844
+      },
+      "0.3": {
+        "cer": 0.7496,
+        "wer": 1.0803
+      },
+      "0.5": {
+        "cer": 0.7488,
+        "wer": 1.084
+      }
+    }
+  }
+}

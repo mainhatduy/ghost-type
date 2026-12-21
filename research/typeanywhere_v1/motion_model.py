@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
+import numpy as np
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -276,6 +277,7 @@ class CausalMotionConformer(nn.Module):
 
         self.ctc_head = nn.Linear(d_model, num_ctc_classes)
         self.tap_head = nn.Linear(d_model, 1)
+        self.finger_tap_head = nn.Linear(d_model, num_finger_classes)
         self.finger_head = nn.Linear(d_model, num_finger_classes)
         self.key_head = nn.Linear(d_model, num_key_classes)
 
@@ -309,6 +311,7 @@ class CausalMotionConformer(nn.Module):
         return {
             "ctc_logits": self.ctc_head(h),  # (B, T, 35)
             "tap_logits": self.tap_head(h).squeeze(-1),  # (B, T)
+            "finger_tap_logits": self.finger_tap_head(h),  # (B, T, 10)
             "finger_logits": self.finger_head(h),  # (B, T, 10)
             "key_logits": self.key_head(h),  # (B, T, 34)
         }
@@ -333,6 +336,7 @@ class CausalMotionConformer(nn.Module):
         outputs = {
             "ctc_logits": self.ctc_head(h),
             "tap_logits": self.tap_head(h).squeeze(-1),
+            "finger_tap_logits": self.finger_tap_head(h),
             "finger_logits": self.finger_head(h),
             "key_logits": self.key_head(h),
         }
@@ -344,10 +348,13 @@ def compute_multitask_loss(
     batch: dict[str, torch.Tensor],
     *,
     tap_pos_weight: float = 2.0,
+    ftap_pos_weight: float = 3.0,
+    key_label_smoothing: float = 0.15,
     w_ctc: float = 1.0,
-    w_tap: float = 1.5,
+    w_tap: float = 1.0,
+    w_ftap: float = 2.0,
     w_finger: float = 1.25,
-    w_key: float = 1.25,
+    w_key: float = 1.0,
 ) -> tuple[torch.Tensor, dict[str, float]]:
     """Compute joint CTC + weighted tap BCE + finger CE + keystroke CE loss."""
     feat_lens = batch["lengths"]
@@ -405,20 +412,109 @@ def compute_multitask_loss(
     else:
         finger_loss = torch.zeros((), device=device, dtype=torch.float32)
 
-    # 4. Stroke character classification CE (only near tap peaks; ignore_index=-100)
+    # 2b. Per-finger 10-channel tap peak detection loss (no cross-finger suppression)
+    ftap_loss = torch.zeros((), device=device, dtype=torch.float32)
+    if "per_finger_tap_targets" in batch and "finger_tap_logits" in outputs:
+        ft_pos_w = torch.tensor(ftap_pos_weight, device=device, dtype=torch.float32)
+        ftap_bce = F.binary_cross_entropy_with_logits(
+            outputs["finger_tap_logits"].float(),
+            batch["per_finger_tap_targets"].float(),
+            pos_weight=ft_pos_w,
+            reduction="none",
+        )
+        m3 = frame_mask.unsqueeze(-1).float()
+        ftap_loss = (ftap_bce * m3).sum() / (m3.sum() * float(ftap_bce.shape[-1])).clamp(min=1.0)
+
+    # 4. Stroke character classification CE with label smoothing for cross-donor calibration
     k_flat = outputs["key_logits"].float().reshape(-1, outputs["key_logits"].shape[-1])
     kt_flat = key_targets.reshape(-1)
     if bool((kt_flat != -100).any()):
-        key_loss = F.cross_entropy(k_flat, kt_flat, ignore_index=-100)
+        key_loss = F.cross_entropy(
+            k_flat,
+            kt_flat,
+            ignore_index=-100,
+            label_smoothing=float(key_label_smoothing),
+        )
     else:
         key_loss = torch.zeros((), device=device, dtype=torch.float32)
 
-    total = w_ctc * ctc_loss + w_tap * tap_loss + w_finger * finger_loss + w_key * key_loss
+    total = (
+        w_ctc * ctc_loss
+        + w_tap * tap_loss
+        + w_ftap * ftap_loss
+        + w_finger * finger_loss
+        + w_key * key_loss
+    )
     metrics = {
         "loss": float(total.detach().item()),
         "ctc_loss": float(ctc_loss.detach().item()),
         "tap_loss": float(tap_loss.detach().item()),
+        "ftap_loss": float(ftap_loss.detach().item()),
         "finger_loss": float(finger_loss.detach().item()),
         "key_loss": float(key_loss.detach().item()),
     }
     return total, metrics
+
+
+def detect_per_finger_taps(
+    finger_tap_probs: np.ndarray,
+    finger_cls_probs: np.ndarray,
+    key_logits: np.ndarray,
+    *,
+    threshold: float = 0.25,
+    same_finger_min_gap: int = 4,
+) -> list[dict[str, Any]]:
+    """Detect independent per-finger tap peaks with zero cross-finger suppression.
+
+    Args:
+        finger_tap_probs: `(T, 10)` sigmoid probabilities from `finger_tap_head`.
+        finger_cls_probs: `(T, 10)` softmax probabilities from `finger_head`.
+        key_logits: `(T, 34)` raw logits from `key_head`.
+        threshold: Per-finger peak probability threshold.
+        same_finger_min_gap: Minimum frames between consecutive peaks on the *same* finger.
+
+    Returns:
+        List of dicts sorted by sub-frame quadratic peak time `t_sub`.
+    """
+    t_len, n_f = finger_tap_probs.shape
+    events: list[dict[str, Any]] = []
+    if t_len == 0:
+        return events
+
+    for f in range(n_f):
+        last_t = -1000
+        col = finger_tap_probs[:, f]
+        for t in range(t_len):
+            p_mid = float(col[t])
+            if p_mid < threshold:
+                continue
+            p_prev = float(col[t - 1]) if t > 0 else 0.0
+            p_next = float(col[t + 1]) if (t + 1) < t_len else 0.0
+            if p_mid >= p_prev and p_mid > p_next and (t - last_t) >= same_finger_min_gap:
+                last_t = t
+                denom = max(p_prev - 2.0 * p_mid + p_next, 1e-6)
+                # Quadratic vertex offset clamped to [-0.5, 0.5]
+                offset = float(np.clip(0.5 * (p_prev - p_next) / denom, -0.5, 0.5))
+                t_sub = float(t) + offset
+
+                ft_row = np.clip(finger_tap_probs[t].astype(np.float32), 0.0, 1.0)
+                ft_sum = float(ft_row.sum())
+                ft_norm = ft_row / ft_sum if ft_sum > 1e-8 else np.full(n_f, 1.0 / n_f, np.float32)
+                fc_row = finger_cls_probs[t].astype(np.float32)
+                ev_fp = 0.5 * fc_row + 0.5 * ft_norm
+                ev_fp = ev_fp / max(float(ev_fp.sum()), 1e-8)
+
+                events.append(
+                    {
+                        "frame": int(t),
+                        "t_sub": t_sub,
+                        "finger_id": int(f),
+                        "tap_prob": p_mid,
+                        "event_finger_probs": ev_fp.astype(np.float32),
+                        "finger_tap_probs": ft_row.astype(np.float32),
+                        "key_logits": key_logits[t].astype(np.float32),
+                    }
+                )
+
+    events.sort(key=lambda e: (e["t_sub"], e["frame"], e["finger_id"]))
+    return events

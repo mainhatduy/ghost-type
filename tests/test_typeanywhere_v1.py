@@ -144,12 +144,12 @@ def test_palm_basis_ey_positive_on_both_hands() -> None:
 
 
 def test_features_noisy_episode_unit_scale_and_parity() -> None:
-    assert FEATURE_DIM == 495
+    assert FEATURE_DIM == 621
     rng = np.random.default_rng(123)
     persona = sample_persona("scale_check", rng, style_bucket="10-finger")
     ep = generate_episode(persona=persona, text="hello world", seed=123, add_noise=True)
     batch = extract_motion_features(ep.landmarks, ep.hand_present)
-    assert batch.shape[1] == 495
+    assert batch.shape[1] == 621
     assert np.isfinite(batch).all()
     std_val = float(batch.std())
     assert 0.1 < std_val < 2.0, f"Unexpected feature std={std_val}"
@@ -177,6 +177,7 @@ def test_causal_motion_conformer_streaming_parity() -> None:
 
     n_params = sum(p.numel() for p in model.parameters())
     assert 4_000_000 <= n_params <= 7_000_000
+    assert "finger_tap_logits" in model(torch.randn(1, 8, FEATURE_DIM))
 
     x = torch.randn(1, 28, FEATURE_DIM)
     with torch.no_grad():

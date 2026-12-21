@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
@@ -61,14 +62,47 @@ class EpisodeSpec:
     camera_distance: float
 
 
+def _augment_world_3d(world: np.ndarray, rng: np.random.Generator) -> np.ndarray:
+    """Apply per-hand ±10° 3D wrist rotation and 0.90..1.10 bone scale around wrist."""
+    out = world.astype(np.float32).copy()
+    for h in range(min(2, out.shape[1])):
+        rx, ry, rz = np.deg2rad(rng.uniform(-10.0, 10.0, size=3))
+        cx, sx = math.cos(float(rx)), math.sin(float(rx))
+        cy, sy = math.cos(float(ry)), math.sin(float(ry))
+        cz, sz = math.cos(float(rz)), math.sin(float(rz))
+        rot_x = np.array([[1, 0, 0], [0, cx, -sx], [0, sx, cx]], dtype=np.float32)
+        rot_y = np.array([[cy, 0, sy], [0, 1, 0], [-sy, 0, cy]], dtype=np.float32)
+        rot_z = np.array([[cz, -sz, 0], [sz, cz, 0], [0, 0, 1]], dtype=np.float32)
+        rot = rot_z @ rot_y @ rot_x
+        scale = float(rng.uniform(0.90, 1.10))
+        wrist = out[:, h, 0:1, :]  # (T, 1, 3)
+        rel = (out[:, h, :, :] - wrist) * scale
+        out[:, h, :, :] = rel @ rot.T + wrist
+    return out
+
+
 def _build_episode_specs(
     *,
     smoke: bool = False,
     seed: int = 20261221,
+    extra_train_phrases: list[str] | None = None,
 ) -> dict[str, list[EpisodeSpec]]:
-    """Build donor-disjoint and phrase-disjoint train/val/test episode specs."""
+    """Build donor-disjoint and phrase-disjoint train/val/test episode specs.
+
+    `val` and `test` splits stay 100% locked identical across v1.1 and v2.
+    """
     validate_no_leakage()
     rng = np.random.default_rng(seed)
+
+    # Combine TRAIN_PHRASES + any unique leakage-filtered WikiText sentences for train only
+    train_pool: list[str] = list(TRAIN_PHRASES)
+    if extra_train_phrases:
+        seen = {p.strip().lower() for p in train_pool}
+        for p in extra_train_phrases:
+            norm = p.strip().lower()
+            if norm and norm not in seen:
+                train_pool.append(p.strip().lower())
+                seen.add(norm)
 
     train_specs: list[EpisodeSpec] = []
     if smoke:
@@ -134,11 +168,21 @@ def _build_episode_specs(
                 )
             )
     else:
-        # 2,250 Motion-Matching (3 donors x 5 styles x 150) + 150 idle + 600 sim = 3,000
-        for di, donor in enumerate(TRAIN_DONORS):
+        # 2,700 Motion-Matching (3 donors x 5 styles x 180) + 150 idle + 750 sim = 3,600
+        # Shuffle pool deterministically so every non-idle episode uses a unique sentence.
+        pool_order = list(train_pool)
+        rng.shuffle(pool_order)
+        cursor = 0
+
+        def _next_phrase() -> str:
+            nonlocal cursor
+            p = pool_order[cursor % len(pool_order)]
+            cursor += 1
+            return p
+
+        for donor in TRAIN_DONORS:
             for si, style in enumerate(STYLE_BUCKETS):
-                for pi in range(150):
-                    phrase_idx = (di * 750 + si * 150 + pi) % len(TRAIN_PHRASES)
+                for pi in range(180):
                     train_specs.append(
                         EpisodeSpec(
                             episode_id=f"train_m_{donor}_{si}_{pi:03d}",
@@ -146,7 +190,7 @@ def _build_episode_specs(
                             kind="motion",
                             donor=donor,
                             style_bucket=style,
-                            text=TRAIN_PHRASES[phrase_idx],
+                            text=_next_phrase(),
                             seed=seed + len(train_specs),
                             wpm=float(rng.uniform(38.0, 98.0)),
                             blend=float(rng.uniform(0.0, 1.0)),
@@ -177,7 +221,7 @@ def _build_episode_specs(
                     camera_distance=float(rng.uniform(0.35, 0.75)),
                 )
             )
-        for i in range(600):
+        for i in range(750):
             train_specs.append(
                 EpisodeSpec(
                     episode_id=f"train_sim_{i:03d}",
@@ -185,7 +229,7 @@ def _build_episode_specs(
                     kind="sim",
                     donor=None,
                     style_bucket=STYLE_BUCKETS[i % len(STYLE_BUCKETS)],
-                    text=TRAIN_PHRASES[i % len(TRAIN_PHRASES)],
+                    text=_next_phrase(),
                     seed=seed + 20000 + i,
                     wpm=float(rng.uniform(38.0, 98.0)),
                     blend=0.0,
@@ -342,11 +386,16 @@ def build_episode_splits(
     smoke: bool = False,
     workers: int = 8,
     seed: int = 20261221,
+    extra_train_phrases: list[str] | None = None,
 ) -> dict[str, Any]:
     """Generate donor-disjoint train/val/test Motion-Matching episode datasets."""
     out_dir = Path(output_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    specs_by_split = _build_episode_specs(smoke=smoke, seed=seed)
+    specs_by_split = _build_episode_specs(
+        smoke=smoke,
+        seed=seed,
+        extra_train_phrases=extra_train_phrases,
+    )
 
     all_tasks: list[tuple[EpisodeSpec, str]] = [
         (spec, str(out_dir)) for specs in specs_by_split.values() for spec in specs
@@ -383,12 +432,12 @@ def build_frame_targets(
     token_idx: np.ndarray,
     finger_id: np.ndarray,
     *,
-    tap_sigma: float = 1.0,
+    tap_sigma: float = 0.85,
     window: int = 2,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """Construct CTC, Gaussian tap-peak, 10-finger, and 34-key targets."""
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Construct CTC, global tap, per-finger `(T, 10)` tap, 10-finger, and 34-key targets."""
     ctc = (token_idx + 1).astype(np.int64)
-    tap = np.zeros(num_frames, dtype=np.float32)
+    per_finger_tap = np.zeros((num_frames, NUM_FINGERS), dtype=np.float32)
     finger = np.full(num_frames, -100, dtype=np.int64)
     key = np.full(num_frames, -100, dtype=np.int64)
 
@@ -396,17 +445,19 @@ def build_frame_targets(
     inv_2sig2 = 0.5 / (tap_sigma * tap_sigma)
     for pk, tok, fid in zip(frame_peak, token_idx, finger_id, strict=True):
         pk_i = int(pk)
+        fid_i = int(np.clip(int(fid), 0, NUM_FINGERS - 1))
         if 0 <= pk_i < num_frames:
-            lo = max(0, pk_i - 5)
-            hi = min(num_frames, pk_i + 6)
+            lo = max(0, pk_i - 4)
+            hi = min(num_frames, pk_i + 5)
             g = np.exp(-((frames[lo:hi] - float(pk_i)) ** 2) * inv_2sig2)
-            tap[lo:hi] = np.maximum(tap[lo:hi], g)
+            per_finger_tap[lo:hi, fid_i] = np.maximum(per_finger_tap[lo:hi, fid_i], g)
         wlo = max(0, pk_i - window)
         whi = min(num_frames, pk_i + window + 1)
-        finger[wlo:whi] = int(fid)
+        finger[wlo:whi] = fid_i
         key[wlo:whi] = int(tok)
 
-    return ctc, tap, finger, key
+    tap = per_finger_tap.max(axis=-1)
+    return ctc, tap, per_finger_tap, finger, key
 
 
 def _project_and_extract_one(
@@ -436,8 +487,10 @@ def _project_and_extract_one(
             handedness_flicker_prob=float(rng.uniform(0.0, 0.004)),
             skip_prob=float(rng.uniform(0.0, 0.005)),
         )
-        base_present = np.ones((world.shape[0], 2), dtype=bool)
-        landmarks, hand_present, _, _ = observe(world, base_present, rng, cfg)
+        # 3D anatomical/postural augmentation before camera projection
+        world_aug = _augment_world_3d(world, rng)
+        base_present = np.ones((world_aug.shape[0], 2), dtype=bool)
+        landmarks, hand_present, _, _ = observe(world_aug, base_present, rng, cfg)
         # Random depth-scale jitter matching front vs warped Desk View cameras
         z_scale = float(rng.uniform(0.35, 1.35))
         landmarks = landmarks.copy()
@@ -456,7 +509,7 @@ def _project_and_extract_one(
         finger_id = finger_id[keep]
 
     feats = extract_motion_features(landmarks, hand_present)
-    ctc, tap, finger, key = build_frame_targets(
+    ctc, tap, per_finger_tap, finger, key = build_frame_targets(
         num_frames=feats.shape[0],
         frame_peak=frame_peak,
         token_idx=token_idx,
@@ -466,6 +519,7 @@ def _project_and_extract_one(
         "features": feats.astype(np.float16),
         "ctc_targets": ctc,
         "tap_targets": tap.astype(np.float16),
+        "per_finger_tap_targets": per_finger_tap.astype(np.float16),
         "finger_targets": finger,
         "key_targets": key,
         "frame_peak": frame_peak,
@@ -527,6 +581,9 @@ class PrecomputedMotionDataset(Dataset):
             "ctc_targets": ctc_t,
             "ctc_length": int(ctc_t.shape[0]),
             "tap_targets": torch.from_numpy(it["tap_targets"].astype(np.float32)),
+            "per_finger_tap_targets": torch.from_numpy(
+                it["per_finger_tap_targets"].astype(np.float32)
+            ),
             "finger_targets": torch.from_numpy(it["finger_targets"]),
             "key_targets": torch.from_numpy(it["key_targets"]),
             "text": it["text"],
@@ -536,7 +593,7 @@ class PrecomputedMotionDataset(Dataset):
 
 
 class MotionTypingDataset(Dataset):
-    """PyTorch Dataset returning causal 495-dim features and multi-task targets."""
+    """PyTorch Dataset returning causal 621-dim features and multi-task targets."""
 
     def __init__(
         self,
@@ -601,7 +658,7 @@ class MotionTypingDataset(Dataset):
             finger_id = finger_id[keep]
 
         feats = extract_motion_features(landmarks, hand_present)
-        ctc, tap, finger, key = build_frame_targets(
+        ctc, tap, per_finger_tap, finger, key = build_frame_targets(
             feats.shape[0],
             frame_peak,
             token_idx,
@@ -613,6 +670,7 @@ class MotionTypingDataset(Dataset):
             "ctc_targets": torch.from_numpy(ctc),
             "ctc_length": int(ctc.shape[0]),
             "tap_targets": torch.from_numpy(tap),
+            "per_finger_tap_targets": torch.from_numpy(per_finger_tap),
             "finger_targets": torch.from_numpy(finger),
             "key_targets": torch.from_numpy(key),
             "record": rec,
@@ -628,6 +686,7 @@ def collate_motion_batch(batch: list[dict[str, Any]]) -> dict[str, Any]:
     features = torch.zeros((bsz, max_t, feat_dim), dtype=torch.float32)
     lengths = torch.empty(bsz, dtype=torch.long)
     tap_targets = torch.zeros((bsz, max_t), dtype=torch.float32)
+    per_finger_tap_targets = torch.zeros((bsz, max_t, NUM_FINGERS), dtype=torch.float32)
     finger_targets = torch.full((bsz, max_t), -100, dtype=torch.long)
     key_targets = torch.full((bsz, max_t), -100, dtype=torch.long)
     ctc_list: list[torch.Tensor] = []
@@ -638,6 +697,8 @@ def collate_motion_batch(batch: list[dict[str, Any]]) -> dict[str, Any]:
         features[i, :t_len] = item["features"]
         lengths[i] = t_len
         tap_targets[i, :t_len] = item["tap_targets"]
+        if "per_finger_tap_targets" in item:
+            per_finger_tap_targets[i, :t_len] = item["per_finger_tap_targets"]
         finger_targets[i, :t_len] = item["finger_targets"]
         key_targets[i, :t_len] = item["key_targets"]
         ctc_list.append(item["ctc_targets"])
@@ -648,6 +709,7 @@ def collate_motion_batch(batch: list[dict[str, Any]]) -> dict[str, Any]:
         "features": features,
         "lengths": lengths,
         "tap_targets": tap_targets,
+        "per_finger_tap_targets": per_finger_tap_targets,
         "finger_targets": finger_targets,
         "key_targets": key_targets,
         "ctc_targets": ctc_targets,
