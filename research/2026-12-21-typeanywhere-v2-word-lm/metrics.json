@@ -3501,5 +3501,615 @@
         "max_ms": 215.184
       }
     }
+  },
+  "v231": {
+    "version": "v2.3.1",
+    "elapsed_s": 974.83,
+    "val_objective": 0.8179,
+    "sweep_log": [
+      {
+        "step": "init",
+        "th": 0.65,
+        "cfg": {
+          "alpha_f": 0.5,
+          "word_break_penalty": 1.1,
+          "word_count_penalty": 0.9,
+          "missed_space_cost": 5.5,
+          "lambda_lm": 0.4,
+          "unigram_weight": 0.35,
+          "lambda_ctc": 0.25,
+          "enable_drift": true,
+          "enable_ctc_rescore": true
+        },
+        "obj": 0.8233,
+        "cer": 0.7005,
+        "wer": 0.9238
+      },
+      {
+        "param": "event_threshold",
+        "val": 0.5,
+        "obj": 0.8732,
+        "cer": 0.7545,
+        "wer": 0.9704
+      },
+      {
+        "param": "event_threshold",
+        "val": 0.55,
+        "obj": 0.8521,
+        "cer": 0.732,
+        "wer": 0.9503
+      },
+      {
+        "param": "event_threshold",
+        "val": 0.6,
+        "obj": 0.8368,
+        "cer": 0.714,
+        "wer": 0.9372
+      },
+      {
+        "param": "alpha_f",
+        "val": 0.35,
+        "obj": 0.8281,
+        "cer": 0.7072,
+        "wer": 0.9269
+      },
+      {
+        "param": "alpha_f",
+        "val": 0.65,
+        "obj": 0.8244,
+        "cer": 0.6983,
+        "wer": 0.9275
+      },
+      {
+        "param": "word_break_penalty",
+        "val": 0.8,
+        "obj": 0.8248,
+        "cer": 0.701,
+        "wer": 0.926
+      },
+      {
+        "param": "word_break_penalty",
+        "val": 1.4,
+        "obj": 0.8226,
+        "cer": 0.7005,
+        "wer": 0.9225
+      },
+      {
+        "param": "word_count_penalty",
+        "val": 0.6,
+        "obj": 0.8242,
+        "cer": 0.7005,
+        "wer": 0.9255
+      },
+      {
+        "param": "word_count_penalty",
+        "val": 1.25,
+        "obj": 0.821,
+        "cer": 0.7003,
+        "wer": 0.9196
+      },
+      {
+        "param": "missed_space_cost",
+        "val": 4.5,
+        "obj": 0.8207,
+        "cer": 0.6997,
+        "wer": 0.9196
+      },
+      {
+        "param": "missed_space_cost",
+        "val": 5.5,
+        "obj": 0.821,
+        "cer": 0.7003,
+        "wer": 0.9196
+      },
+      {
+        "param": "missed_space_cost",
+        "val": 6.5,
+        "obj": 0.8213,
+        "cer": 0.7004,
+        "wer": 0.9202
+      },
+      {
+        "param": "lambda_lm",
+        "val": 0.25,
+        "obj": 0.8201,
+        "cer": 0.6999,
+        "wer": 0.9185
+      },
+      {
+        "param": "lambda_lm",
+        "val": 0.4,
+        "obj": 0.8207,
+        "cer": 0.6997,
+        "wer": 0.9196
+      },
+      {
+        "param": "lambda_lm",
+        "val": 0.55,
+        "obj": 0.8206,
+        "cer": 0.7003,
+        "wer": 0.9191
+      },
+      {
+        "param": "unigram_weight",
+        "val": 0.25,
+        "obj": 0.8287,
+        "cer": 0.7036,
+        "wer": 0.931
+      },
+      {
+        "param": "unigram_weight",
+        "val": 0.45,
+        "obj": 0.8179,
+        "cer": 0.6966,
+        "wer": 0.9172
+      }
+    ],
+    "metadata": {
+      "version": "v2.3.1",
+      "decoder_mode": "word_lattice",
+      "input_dim": 665,
+      "include_desk_splay": true,
+      "optimal_tap_threshold": 0.65,
+      "optimal_event_threshold": 0.65,
+      "event_threshold": 0.65,
+      "lattice_lm_name": "distilgpt2",
+      "lattice_load_lm": true,
+      "lattice_config": {
+        "lexicon_size": 30000,
+        "sigma_key": 0.6,
+        "alpha_f": 0.5,
+        "beta_drift": 1.2,
+        "space_high": 0.55,
+        "space_low": 0.22,
+        "word_break_penalty": 1.4,
+        "word_count_penalty": 1.25,
+        "missed_space_cost": 4.5,
+        "skip_base": 2.6,
+        "skip_prob_scale": 2.2,
+        "drop_base": 3.4,
+        "drop_double_discount": 1.6,
+        "drop_fast_discount": 0.7,
+        "unigram_weight": 0.45,
+        "span_top_k": 12,
+        "retrieve_k": 80,
+        "dp_nbest": 20,
+        "beam_size": 20,
+        "lambda_lm": 0.25,
+        "lambda_ctc": 0.25,
+        "punct_bonus": -0.6,
+        "oov_min_score_per_tap": -4.2,
+        "oov_penalty": 3.5,
+        "min_drift_taps": 8,
+        "enable_drift": true,
+        "enable_ctc_rescore": true,
+        "ctc_drift_cutoff": 0.35
+      },
+      "stage1_best": {
+        "ctc_cer": 0.6402,
+        "tap_f1": 0.7779,
+        "tap_threshold": 0.65,
+        "finger_acc": 0.8819,
+        "score": 0.2356,
+        "epoch": 18
+      }
+    },
+    "eval_val": {
+      "num_episodes": 250,
+      "tap_f1": 0.7778,
+      "tap_precision": 0.7408,
+      "tap_recall": 0.8186,
+      "finger_acc": 0.882,
+      "model_a_cer": 0.6403,
+      "model_a_wer": 0.9768,
+      "model_e_cer": 0.7079,
+      "model_e_wer": 0.9299,
+      "model_f_cer": 0.6966,
+      "model_f_wer": 0.9172
+    },
+    "eval_test": {
+      "num_episodes": 250,
+      "tap_f1": 0.817,
+      "tap_precision": 0.7688,
+      "tap_recall": 0.8717,
+      "finger_acc": 0.8781,
+      "model_a_cer": 0.6933,
+      "model_a_wer": 0.993,
+      "model_e_cer": 0.7162,
+      "model_e_wer": 1.0054,
+      "model_f_cer": 0.7131,
+      "model_f_wer": 0.9945
+    },
+    "real_hwt_val_60hz": {
+      "donor": "106194",
+      "elevation_deg": 72.0,
+      "fps": 60,
+      "num_phrases": 25,
+      "model_a_cer": 0.7225,
+      "model_a_wer": 0.9943,
+      "model_d_cer": 1.0,
+      "model_d_wer": 1.0,
+      "tap_precision": 0.6039,
+      "tap_recall": 0.5614,
+      "tap_f1": 0.5819,
+      "finger_acc": 0.7974,
+      "examples": [
+        {
+          "gt": "are you feeling better ?",
+          "model_a": "at ygeplnt hye '",
+          "model_d": "",
+          "model_e": "at intelligently i'",
+          "model_f": "at intelligently i'",
+          "delta_l": [
+            0.0,
+            0.0
+          ],
+          "delta_r": [
+            1.0,
+            -0.5
+          ],
+          "w_strict": 0.6346
+        },
+        {
+          "gt": "we need to talk about this month.",
+          "model_a": "tgy bey",
+          "model_d": "",
+          "model_e": "thought to be a",
+          "model_f": "thought to be a",
+          "delta_l": [
+            0.0,
+            0.0
+          ],
+          "delta_r": [
+            0.0,
+            0.0
+          ],
+          "w_strict": 0.2046
+        },
+        {
+          "gt": "did you get this ?",
+          "model_a": "te",
+          "model_d": "",
+          "model_e": "truth were",
+          "model_f": "they were",
+          "delta_l": [
+            1.0,
+            0.0
+          ],
+          "delta_r": [
+            0.0,
+            0.5
+          ],
+          "w_strict": 0.2238
+        },
+        {
+          "gt": "i hope you are feeling better.",
+          "model_a": "thitoyt gleth hye'l",
+          "model_d": "",
+          "model_e": "to my to telling he'll",
+          "model_f": "to my to telling they'll",
+          "delta_l": [
+            0.0,
+            0.0
+          ],
+          "delta_r": [
+            0.0,
+            -0.5
+          ],
+          "w_strict": 0.1123
+        },
+        {
+          "gt": "did that happen ?",
+          "model_a": "tht yyhoenb' ",
+          "model_d": "",
+          "model_e": "the by however.",
+          "model_f": "the by however.",
+          "delta_l": [
+            0.0,
+            0.0
+          ],
+          "delta_r": [
+            0.0,
+            -0.5
+          ],
+          "w_strict": 0.4009
+        },
+        {
+          "gt": "i was planning to attend.",
+          "model_a": "has polnngyrn'l",
+          "model_d": "",
+          "model_e": "headed opponent into",
+          "model_f": "headed opponent into",
+          "delta_l": [
+            0.0,
+            0.0
+          ],
+          "delta_r": [
+            0.0,
+            0.0
+          ],
+          "w_strict": 0.2687
+        },
+        {
+          "gt": "what do you hear ?",
+          "model_a": "ayioyht'o",
+          "model_d": "",
+          "model_e": "opportunity",
+          "model_f": "opportunity",
+          "delta_l": [
+            0.0,
+            0.0
+          ],
+          "delta_r": [
+            0.0,
+            0.0
+          ],
+          "w_strict": 0.2909
+        },
+        {
+          "gt": "are you being a baby?",
+          "model_a": "atyghengw hu",
+          "model_d": "",
+          "model_e": "at things you'll",
+          "model_f": "at there you'll",
+          "delta_l": [
+            0.0,
+            0.0
+          ],
+          "delta_r": [
+            0.5,
+            0.0
+          ],
+          "w_strict": 0.7513
+        },
+        {
+          "gt": "please call tomorrow if possible.",
+          "model_a": "thibloynte ug peeblel",
+          "model_d": "",
+          "model_e": "nationalities it develop",
+          "model_f": "methodologies of develop",
+          "delta_l": [
+            0.5,
+            0.5
+          ],
+          "delta_r": [
+            0.5,
+            -0.5
+          ],
+          "w_strict": 0.1083
+        },
+        {
+          "gt": "this is good i think.",
+          "model_a": "heiegt'yhnkll",
+          "model_d": "",
+          "model_e": "",
+          "model_f": "",
+          "delta_l": [
+            0.0,
+            0.0
+          ],
+          "delta_r": [
+            0.0,
+            0.0
+          ],
+          "w_strict": 0.2373
+        }
+      ],
+      "model_e_cer": 0.7277,
+      "model_e_wer": 0.9482,
+      "model_f_cer": 0.7398,
+      "model_f_wer": 0.9606
+    },
+    "real_hwt_test_60hz": {
+      "donor": "173269",
+      "elevation_deg": 72.0,
+      "fps": 60,
+      "num_phrases": 25,
+      "model_a_cer": 0.7155,
+      "model_a_wer": 1.0043,
+      "model_d_cer": 1.0,
+      "model_d_wer": 1.0,
+      "tap_precision": 0.7306,
+      "tap_recall": 0.8262,
+      "tap_f1": 0.7754,
+      "finger_acc": 0.871,
+      "examples": [
+        {
+          "gt": "we can have wine and catch up.",
+          "model_a": "y dh,ishe wpme ae yyaummip.",
+          "model_d": "",
+          "model_e": "i he she some and treadmill",
+          "model_f": "i fuel she some and treadmill",
+          "delta_l": [
+            -0.5,
+            0.5
+          ],
+          "delta_r": [
+            0.0,
+            -0.5
+          ],
+          "w_strict": 0.2221
+        },
+        {
+          "gt": "i am on my way.",
+          "model_a": "i c igy esy,",
+          "model_d": "",
+          "model_e": "i be i by day,",
+          "model_f": "i demo by day,",
+          "delta_l": [
+            0.0,
+            0.0
+          ],
+          "delta_r": [
+            -0.5,
+            -0.5
+          ],
+          "w_strict": 0.1325
+        },
+        {
+          "gt": "that would be great.",
+          "model_a": "yeynepule e tea'",
+          "model_d": "",
+          "model_e": "i by would he yes'",
+          "model_f": "i europe he ideas'",
+          "delta_l": [
+            0.0,
+            0.0
+          ],
+          "delta_r": [
+            -1.0,
+            0.0
+          ],
+          "w_strict": 0.4606
+        },
+        {
+          "gt": "do you need it today?",
+          "model_a": "'pimmwe ienpasaa",
+          "model_d": "",
+          "model_e": "was' power is essays",
+          "model_f": "was' pioneer in essays",
+          "delta_l": [
+            -0.5,
+            -0.5
+          ],
+          "delta_r": [
+            0.5,
+            -0.5
+          ],
+          "w_strict": 0.3699
+        },
+        {
+          "gt": "i am walking in now.",
+          "model_a": "ind esundi hia.",
+          "model_d": "",
+          "model_e": "once wants him",
+          "model_f": "once editor is",
+          "delta_l": [
+            0.0,
+            0.0
+          ],
+          "delta_r": [
+            -0.5,
+            0.0
+          ],
+          "w_strict": 0.1126
+        },
+        {
+          "gt": "i can return earlier.",
+          "model_a": "in e eeriswn waelwe.",
+          "model_d": "",
+          "model_e": "in be drawn earlier",
+          "model_f": "in be return earlier",
+          "delta_l": [
+            -0.5,
+            -0.5
+          ],
+          "delta_r": [
+            0.0,
+            0.0
+          ],
+          "w_strict": 0.2099
+        },
+        {
+          "gt": "we need to talk about this month.",
+          "model_a": "t f to tali ahpue ea mine'",
+          "model_d": "",
+          "model_e": "to talk about a money'",
+          "model_f": "to talk and a money'",
+          "delta_l": [
+            0.0,
+            0.0
+          ],
+          "delta_r": [
+            -0.5,
+            0.5
+          ],
+          "w_strict": 0.4201
+        },
+        {
+          "gt": "not even close.",
+          "model_a": "jinchekdc'i'el",
+          "model_d": "",
+          "model_e": "incomprehensible",
+          "model_f": "incomprehensible",
+          "delta_l": [
+            0.0,
+            0.0
+          ],
+          "delta_r": [
+            0.0,
+            0.0
+          ],
+          "w_strict": 0.1128
+        },
+        {
+          "gt": "you have a nice holiday too.",
+          "model_a": "ypu ue w  ii yolsedp.",
+          "model_d": "",
+          "model_e": "you he a i i in tolerance.",
+          "model_f": "you yet a i i in tolerance.",
+          "delta_l": [
+            -0.5,
+            -0.5
+          ],
+          "delta_r": [
+            0.5,
+            -0.5
+          ],
+          "w_strict": 0.1382
+        },
+        {
+          "gt": "please call tomorrow if possible.",
+          "model_a": "ibeadbaminsea ne pas 'e.",
+          "model_d": "",
+          "model_e": "liberal miners and a tell",
+          "model_f": "liberal tundra abuse is mel",
+          "delta_l": [
+            0.0,
+            0.0
+          ],
+          "delta_r": [
+            0.5,
+            0.0
+          ],
+          "w_strict": 0.2446
+        }
+      ],
+      "model_e_cer": 0.6986,
+      "model_e_wer": 1.0018,
+      "model_f_cer": 0.7328,
+      "model_f_wer": 0.9975
+    },
+    "angled_desk_view_stress_v23": {
+      "config": {
+        "left_yaw_deg": 28.0,
+        "right_yaw_deg": -30.0,
+        "narrow_spacing_m": 0.045,
+        "elevation_deg": 88.0,
+        "z_scale": -0.25,
+        "camera_fps": 28.0,
+        "event_threshold": 0.65,
+        "use_resampler": true,
+        "input_dim": 665
+      },
+      "blind_test_stress": {
+        "num_items": 80,
+        "tap_precision": 0.7777,
+        "tap_recall": 0.8571,
+        "tap_f1": 0.8155,
+        "finger_acc": 0.8612,
+        "cer": 0.7141,
+        "wer": 1.0571
+      },
+      "real_hwt_stress": {
+        "num_items": 25,
+        "tap_precision": 0.679,
+        "tap_recall": 0.7907,
+        "tap_f1": 0.7306,
+        "finger_acc": 0.6785,
+        "cer": 0.7544,
+        "wer": 0.9953
+      }
+    }
   }
 }

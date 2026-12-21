@@ -558,9 +558,361 @@ def run_v23_pipeline(
     return results
 
 
+@app.function(
+    gpu="L40S",
+    cpu=8,
+    memory=32768,
+    timeout=1200,
+    volumes={VOL_PATH: vol},
+)
+def run_v231_tune_only(
+    data_dir: str = "/vol/data_v2/full",
+    out_run_dir: str = "/vol/runs_v23/full",
+    v22_run_dir: str = "/vol/runs_v2/full",
+) -> dict[str, Any]:
+    """Fast val-only coordinate sweep over WordLatticeConfig on frozen Stage 1 v2.3."""
+    import sys
+
+    import numpy as np
+    import torch
+    import torch.nn.functional as F
+
+    sys.path.insert(0, "/app")
+    from research.typeanywhere_v1.evaluate import (
+        compute_cer,
+        compute_wer,
+        evaluate_angled_desk_view_stress,
+        evaluate_real_hwt_phrases,
+        greedy_ctc_decode,
+        match_peaks_and_score,
+    )
+    from research.typeanywhere_v1.features import FEATURE_DIM, extract_motion_features
+    from research.typeanywhere_v1.motion_model import (
+        CausalMotionConformer,
+        detect_per_finger_taps,
+    )
+    from research.typeanywhere_v1.pipeline import key_logits_to_printable_probs
+    from research.typeanywhere_v1.word_lattice_decoder import (
+        LatticeConfig,
+        WordLatticeLMDecoder,
+    )
+
+    t0 = time.perf_counter()
+    dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    out_dir = Path(out_run_dir)
+    ckpt_path = out_dir / "motion_conformer.pt"
+    s1_ckpt = torch.load(ckpt_path, map_location=dev, weights_only=True)
+    model_v23 = CausalMotionConformer(**s1_ckpt["config"]).to(dev)
+    model_v23.load_state_dict(s1_ckpt["state_dict"])
+    model_v23.eval()
+    best_s1_metrics = s1_ckpt.get("val", {})
+    print(f"[v2.3.1] Loaded frozen Stage 1 v2.3 (input_dim={model_v23.input_dim})", flush=True)
+
+    lat = WordLatticeLMDecoder(cfg=LatticeConfig(), device=dev)
+    ddir = Path(data_dir)
+    manifest = json.loads((ddir / "manifest.json").read_text(encoding="utf-8"))
+
+    def _cache_split(m: CausalMotionConformer, split: str) -> list[dict[str, Any]]:
+        recs = manifest["splits"][split]
+        inc_desk = int(getattr(m, "input_dim", FEATURE_DIM)) >= 665
+        cached: list[dict[str, Any]] = []
+        with torch.no_grad():
+            for rec in recs:
+                with np.load(ddir / rec["path"], allow_pickle=False) as d:
+                    feats = extract_motion_features(
+                        d["landmarks"], d["hand_present"], include_desk_splay=inc_desk
+                    )
+                    x = torch.from_numpy(feats).unsqueeze(0).to(dev)
+                    out = m(x)
+                    ctc_logits = out["ctc_logits"][0].float()
+                    cached.append(
+                        {
+                            "text": rec["text"].strip().lower(),
+                            "ctc_lp": F.log_softmax(ctc_logits, dim=-1).cpu(),
+                            "pred_a": greedy_ctc_decode(ctc_logits.cpu().numpy()),
+                            "ftap_p": torch.sigmoid(out["finger_tap_logits"][0])
+                            .float()
+                            .cpu()
+                            .numpy(),
+                            "fcls_p": F.softmax(out["finger_logits"][0].float(), dim=-1)
+                            .cpu()
+                            .numpy(),
+                            "key_l": out["key_logits"][0].float().cpu().numpy(),
+                            "gt_peaks": [int(p) for p in d["frame_peak"]],
+                            "gt_fingers": [int(f) for f in d["finger_id"]],
+                        }
+                    )
+        return cached
+
+    # Strictly cache ONLY val (donor 106194, n=250) during tuning
+    val_cache = _cache_split(model_v23, "val")
+    evs_by_th: dict[float, list[tuple[np.ndarray, np.ndarray, np.ndarray] | None]] = {}
+    for th in [0.50, 0.55, 0.60, 0.65]:
+        items_evs: list[tuple[np.ndarray, np.ndarray, np.ndarray] | None] = []
+        for item in val_cache:
+            evs = detect_per_finger_taps(
+                item["ftap_p"],
+                item["fcls_p"],
+                item["key_l"],
+                threshold=th,
+                same_finger_min_gap=4,
+            )
+            if not evs:
+                items_evs.append(None)
+            else:
+                kp33 = np.stack(
+                    [key_logits_to_printable_probs(e["key_logits"]) for e in evs], axis=0
+                )
+                efp = np.stack([e["event_finger_probs"] for e in evs], axis=0)
+                tp_a = np.array([e["tap_prob"] for e in evs], dtype=np.float32)
+                items_evs.append((kp33, efp, tp_a))
+        evs_by_th[th] = items_evs
+
+    def _score_val(th: float, cfg_dict: dict[str, Any]) -> tuple[float, float, float]:
+        lat.cfg = LatticeConfig(**cfg_dict)
+        cer_s = wer_s = 0.0
+        for item, ev_pack in zip(val_cache, evs_by_th[th], strict=True):
+            if ev_pack is None:
+                pred = ""
+            else:
+                kp33, efp, tp_a = ev_pack
+                pred = lat.decode(
+                    kp33,
+                    efp,
+                    tp_a,
+                    ctc_log_probs=item["ctc_lp"].to(dev),
+                    enable_drift=True,
+                    top_k=1,
+                )["text"]
+            cer_s += compute_cer(pred, item["text"])
+            wer_s += compute_wer(pred, item["text"])
+        n_v = max(len(val_cache), 1)
+        cer_m, wer_m = cer_s / n_v, wer_s / n_v
+        return 0.45 * cer_m + 0.55 * wer_m, cer_m, wer_m
+
+    cur_th = 0.65
+    cur_cfg: dict[str, Any] = {
+        "alpha_f": 0.50,
+        "word_break_penalty": 1.10,
+        "word_count_penalty": 0.90,
+        "missed_space_cost": 5.50,
+        "lambda_lm": 0.40,
+        "unigram_weight": 0.35,
+        "lambda_ctc": 0.25,
+        "enable_drift": True,
+        "enable_ctc_rescore": True,
+    }
+    best_obj, best_cer, best_wer = _score_val(cur_th, cur_cfg)
+    sweep_log: list[dict[str, Any]] = [
+        {
+            "step": "init",
+            "th": cur_th,
+            "cfg": dict(cur_cfg),
+            "obj": round(best_obj, 4),
+            "cer": round(best_cer, 4),
+            "wer": round(best_wer, 4),
+        }
+    ]
+    print(
+        f"[v2.3.1 Sweep] init th={cur_th} obj={best_obj:.4f} cer={best_cer:.4f} wer={best_wer:.4f}",
+        flush=True,
+    )
+
+    axes: list[tuple[str, list[Any]]] = [
+        ("event_threshold", [0.50, 0.55, 0.60, 0.65]),
+        ("alpha_f", [0.35, 0.50, 0.65]),
+        ("word_break_penalty", [0.80, 1.10, 1.40]),
+        ("word_count_penalty", [0.60, 0.90, 1.25]),
+        ("missed_space_cost", [4.50, 5.50, 6.50]),
+        ("lambda_lm", [0.25, 0.40, 0.55]),
+        ("unigram_weight", [0.25, 0.35, 0.45]),
+    ]
+    for param, vals in axes:
+        for v in vals:
+            if param == "event_threshold":
+                if v == cur_th:
+                    continue
+                obj, cm, wm = _score_val(float(v), cur_cfg)
+                if obj < best_obj:
+                    best_obj, best_cer, best_wer = obj, cm, wm
+                    cur_th = float(v)
+                    print(
+                        f"[v2.3.1 Sweep] NEW BEST {param}={v}: "
+                        f"obj={obj:.4f} cer={cm:.4f} wer={wm:.4f}",
+                        flush=True,
+                    )
+            else:
+                if v == cur_cfg[param]:
+                    continue
+                trial = dict(cur_cfg)
+                trial[param] = float(v)
+                obj, cm, wm = _score_val(cur_th, trial)
+                if obj < best_obj:
+                    best_obj, best_cer, best_wer = obj, cm, wm
+                    cur_cfg = trial
+                    print(
+                        f"[v2.3.1 Sweep] NEW BEST {param}={v}: "
+                        f"obj={obj:.4f} cer={cm:.4f} wer={wm:.4f}",
+                        flush=True,
+                    )
+            sweep_log.append(
+                {
+                    "param": param,
+                    "val": v,
+                    "obj": round(obj, 4),
+                    "cer": round(cm, 4),
+                    "wer": round(wm, 4),
+                }
+            )
+
+    best_cfg = LatticeConfig(**cur_cfg)
+    lat.cfg = best_cfg
+    print(
+        f"[v2.3.1 Selected] th={cur_th} cfg={cur_cfg} "
+        f"val_obj={best_obj:.4f} val_cer={best_cer:.4f} val_wer={best_wer:.4f}",
+        flush=True,
+    )
+
+    def _eval_cached(cache: list[dict[str, Any]]) -> dict[str, Any]:
+        a_cer = a_wer = e_cer = e_wer = f_cer = f_wer = 0.0
+        tp = fp = fn = fok = ftot = 0
+        for item in cache:
+            a_cer += compute_cer(item["pred_a"], item["text"])
+            a_wer += compute_wer(item["pred_a"], item["text"])
+            evs = detect_per_finger_taps(
+                item["ftap_p"],
+                item["fcls_p"],
+                item["key_l"],
+                threshold=cur_th,
+                same_finger_min_gap=4,
+            )
+            t_i, fp_i, fn_i, ok_i, tot_i = match_peaks_and_score(
+                [e["frame"] for e in evs],
+                item["gt_peaks"],
+                [e["finger_id"] for e in evs],
+                item["gt_fingers"],
+            )
+            tp += t_i
+            fp += fp_i
+            fn += fn_i
+            fok += ok_i
+            ftot += tot_i
+            if not evs:
+                pe = pf = ""
+            else:
+                kp33 = np.stack(
+                    [key_logits_to_printable_probs(e["key_logits"]) for e in evs], axis=0
+                )
+                efp = np.stack([e["event_finger_probs"] for e in evs], axis=0)
+                tp_a = np.array([e["tap_prob"] for e in evs], dtype=np.float32)
+                ctc_d = item["ctc_lp"].to(dev)
+                pe = lat.decode(kp33, efp, tp_a, ctc_log_probs=ctc_d, enable_drift=False, top_k=1)[
+                    "text"
+                ]
+                pf = lat.decode(kp33, efp, tp_a, ctc_log_probs=ctc_d, enable_drift=True, top_k=1)[
+                    "text"
+                ]
+            e_cer += compute_cer(pe, item["text"])
+            e_wer += compute_wer(pe, item["text"])
+            f_cer += compute_cer(pf, item["text"])
+            f_wer += compute_wer(pf, item["text"])
+        n = max(len(cache), 1)
+        prec = tp / max(tp + fp, 1)
+        rec = tp / max(tp + fn, 1)
+        return {
+            "num_episodes": len(cache),
+            "tap_f1": round(2 * prec * rec / max(prec + rec, 1e-8), 4),
+            "tap_precision": round(prec, 4),
+            "tap_recall": round(rec, 4),
+            "finger_acc": round(fok / max(ftot, 1), 4),
+            "model_a_cer": round(a_cer / n, 4),
+            "model_a_wer": round(a_wer / n, 4),
+            "model_e_cer": round(e_cer / n, 4),
+            "model_e_wer": round(e_wer / n, 4),
+            "model_f_cer": round(f_cer / n, 4),
+            "model_f_wer": round(f_wer / n, 4),
+        }
+
+    # Now evaluate locked splits ONCE with val-selected config
+    eval_val = _eval_cached(val_cache)
+    test_cache = _cache_split(model_v23, "test")
+    eval_test = _eval_cached(test_cache)
+
+    real_val = evaluate_real_hwt_phrases(
+        "106194",
+        model_v23,
+        None,
+        None,
+        lattice_decoder=lat,
+        device=dev,
+        max_phrases=25,
+        lattice_event_threshold=cur_th,
+        tap_eval_threshold=cur_th,
+    )
+    real_test = evaluate_real_hwt_phrases(
+        "173269",
+        model_v23,
+        None,
+        None,
+        lattice_decoder=lat,
+        device=dev,
+        max_phrases=25,
+        lattice_event_threshold=cur_th,
+        tap_eval_threshold=cur_th,
+    )
+    stress_v23 = evaluate_angled_desk_view_stress(
+        model_v23,
+        lat,
+        data_dir=ddir,
+        donor="173269",
+        device=dev,
+        max_synth_episodes=80,
+        max_real_phrases=25,
+        event_threshold=cur_th,
+        use_resampler=True,
+    )
+
+    metadata = {
+        "version": "v2.3.1",
+        "decoder_mode": "word_lattice",
+        "input_dim": FEATURE_DIM,
+        "include_desk_splay": True,
+        "optimal_tap_threshold": cur_th,
+        "optimal_event_threshold": cur_th,
+        "event_threshold": cur_th,
+        "lattice_lm_name": "distilgpt2",
+        "lattice_load_lm": True,
+        "lattice_config": {
+            k: v for k, v in best_cfg.__dict__.items() if isinstance(v, (bool, int, float, str))
+        },
+        "stage1_best": best_s1_metrics,
+    }
+    (out_dir / "metadata.json").write_text(json.dumps(metadata, indent=2), encoding="utf-8")
+
+    results = {
+        "version": "v2.3.1",
+        "elapsed_s": round(time.perf_counter() - t0, 2),
+        "val_objective": round(best_obj, 4),
+        "sweep_log": sweep_log,
+        "metadata": metadata,
+        "eval_val": eval_val,
+        "eval_test": eval_test,
+        "real_hwt_val_60hz": real_val,
+        "real_hwt_test_60hz": real_test,
+        "angled_desk_view_stress_v23": stress_v23,
+    }
+    (out_dir / "results_v231.json").write_text(json.dumps(results, indent=2), encoding="utf-8")
+    vol.commit()
+    return results
+
+
 @app.local_entrypoint()
-def main(mode: str = "smoke", out: str = "outputs/typeanywhere_v23_results.json") -> None:
-    res = run_v23_pipeline.remote(mode=mode)
+def main(
+    mode: str = "smoke",
+    tune_only: bool = False,
+    out: str = "outputs/typeanywhere_v23_results.json",
+) -> None:
+    res = run_v231_tune_only.remote() if tune_only else run_v23_pipeline.remote(mode=mode)
     out_path = Path(out)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(json.dumps(res, indent=2), encoding="utf-8")

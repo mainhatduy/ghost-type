@@ -58,6 +58,7 @@ const state = {
   flipH: false,
   flipV: false,
   userPickedCamera: false,
+  userAdjustedThreshold: false,
   autoSwitchedToDeskView: false,
   nativeMode: false,
   nativeWs: null,
@@ -148,14 +149,14 @@ function connectWebSocket() {
 
   ws.addEventListener("open", () => {
     setError("");
-    sendWs({
-      type: "config",
-      config: {
-        aspect_ratio: getAspectRatio(),
-        tap_threshold: Number(els.tapThresholdSlider.value),
-        mirrored: Boolean(state.flipH) !== Boolean(state.flipV),
-      },
-    });
+    const cfg = {
+      aspect_ratio: getAspectRatio(),
+      mirrored: Boolean(state.flipH) !== Boolean(state.flipV),
+    };
+    if (state.userAdjustedThreshold) {
+      cfg.tap_threshold = Number(els.tapThresholdSlider.value);
+    }
+    sendWs({ type: "config", config: cfg });
   });
 
   ws.addEventListener("message", (event) => {
@@ -647,6 +648,7 @@ function bindEvents() {
 
   els.tapThresholdSlider.addEventListener("input", () => {
     const val = Number(els.tapThresholdSlider.value);
+    state.userAdjustedThreshold = true;
     els.tapThresholdValue.textContent = val.toFixed(2);
     sendWs({ type: "config", config: { tap_threshold: val } });
   });

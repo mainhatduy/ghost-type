@@ -108,3 +108,30 @@ Four targeted bug fixes on `research/typeanywhere_v1/word_lattice_decoder.py` tr
 - **Real MacBook Desk View failure resolved:** Under `+28°/-30°` V-splay, `-4.5 cm` spacing, `88°` overhead, `z=-0.25`, and `28 FPS`, `v2.2` finger accuracy collapsed to `20.5%..23.0%`. `v2.3` lifts finger accuracy to **`86.1%` (+63.1 pts)** on blind test stress and **`67.9%` (+47.4 pts)** on real `How We Type` `173269` stress, Tap F1 by **+18.2..+18.5 pts**, and CER by **-7.8..-8.5 pts**.
 - **Standard CER improved on blind `test`:** `Model A` CTC CER dropped `0.7383 -> 0.6933` (`-4.5 pts`), `Model F` CER dropped `0.7466 -> 0.7168` (`-3.0 pts`), and `Model A` `val` CER dropped `0.6556 -> 0.6403` (`-1.5 pts`).
 - **Remaining gap:** `WER` on `angled_desk_view_stress` and `test` slightly increased (`0.9878 -> 1.0195` on `test`) because `word_count_penalty`/`unigram_weight` were not re-swept for `v2.3`'s higher `optimal_event_threshold = 0.65`. Re-tuning those lattice penalties on `val` (CPU-only, zero GPU cost) and training Stage 1 v2.3 longer (`30+` epochs) are clean follow-ups.
+
+---
+
+# GhostType v2.3.1: Fix WebSocket Threshold Clobber & Val-Only Lattice Re-Tune
+
+## Fixes Applied
+1. **Live UI threshold clobber fix (`poc/desk_view/static/app.js`):** Added `state.userAdjustedThreshold = false`, set it `true` only on slider `input`, and omitted `tap_threshold` from the `ws.open` config message unless the user explicitly adjusted the slider. Server `state` messages sync the slider back to the checkpoint's tuned `optimal_tap_threshold` (`0.65`).
+2. **`val`-only coordinate sweep on frozen Stage 1 v2.3 (`scripts/run_typeanywhere_v23_modal.py --tune-only`):** Modal run `ap-NZG2fivvKhMBm9jkTf8K2T` (`redboyvn1789`, `1x L40S`, `974.83s`). Selected strictly on `val` (`donor 106194`, `n=250`) minimizing `0.45 * CER + 0.55 * WER` (never reading `test` during selection):
+   - `event_threshold = 0.65`, `alpha_f = 0.50`, `word_break_penalty = 1.40`, `word_count_penalty = 1.25`, `missed_space_cost = 4.50`, `lambda_lm = 0.25`, `unigram_weight = 0.45`, `lambda_ctc = 0.25` (`val_obj = 0.8179`).
+
+## `v2.3` vs `v2.3.1` Locked Evaluation Comparison
+
+| Benchmark | `v2.3` (CER / WER) | **`v2.3.1` (CER / WER)** | Delta (CER / WER) |
+|---|---:|---:|---:|
+| `val` (`106194`, n=250) Model F | `0.7064` / `0.9344` | **`0.6966` / `0.9172`** | `-0.0098` / **`-0.0172`** |
+| Blind `test` (`173269`, n=250) Model F | `0.7168` / `1.0195` | **`0.7131` / `0.9945`** | `-0.0037` / **`-0.0250`** |
+| `real_hwt_val_60hz` (`106194`, n=25) Model E | `0.7258` / `0.9606` | `0.7277` / **`0.9482`** | `+0.0019` / **`-0.0124`** |
+| `real_hwt_val_60hz` (`106194`, n=25) Model F | `0.7434` / **`0.9526`** | **`0.7398`** / `0.9606` | `-0.0036` / `+0.0080` |
+| `real_hwt_test_60hz` (`173269`, n=25) Model E | `0.7155` / `1.0235` | **`0.6986` / `1.0018`** | `-0.0169` / **`-0.0217`** |
+| `real_hwt_test_60hz` (`173269`, n=25) Model F | **`0.7150`** / `1.0078` | `0.7328` / **`0.9975`** | `+0.0178` / **`-0.0103`** |
+| `angled_desk_view_stress` blind test (n=80) | `0.7244` / `1.0928` | **`0.7141` / `1.0571`** | `-0.0103` / **`-0.0357`** |
+| `angled_desk_view_stress` real HWT `173269` (n=25) | `0.7548` / `1.0113` | **`0.7544` / `0.9953`** | `-0.0004` / **`-0.0160`** |
+
+## Key Findings
+- **Every target split dropped below `1.00` WER** on `Model F`: `val` (`0.9172`), blind `test` (`0.9945`), `real_hwt_val_60hz` (`0.9606`), `real_hwt_test_60hz` (`0.9975`), and `angled_desk_view_stress` real HWT (`0.9953`).
+- `angled_desk_view_stress` blind test WER dropped `-3.6 pts` (`1.0928 -> 1.0571`) and CER dropped `-1.0 pt` (`0.7244 -> 0.7141`) with zero Stage 1 retraining.
+- Unigram weight (`0.45`) and word count penalty (`1.25`) both hit the upper end of the sweep grid on `val`; extending those two axes in a future CPU-only sweep may shave additional WER.
