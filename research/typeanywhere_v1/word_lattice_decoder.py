@@ -139,6 +139,39 @@ _CONVERSATIONAL_EXTRAS: tuple[str, ...] = (
 
 _WORD_RE = re.compile(r"^[a-z][a-z'\-]*[a-z]$|^[a-z]$")
 
+_VALID_TWO_CHAR_WORDS: frozenset[str] = frozenset(
+    {
+        "am",
+        "an",
+        "as",
+        "at",
+        "be",
+        "by",
+        "do",
+        "go",
+        "he",
+        "hi",
+        "if",
+        "in",
+        "is",
+        "it",
+        "me",
+        "my",
+        "no",
+        "of",
+        "oh",
+        "ok",
+        "on",
+        "or",
+        "so",
+        "to",
+        "up",
+        "us",
+        "we",
+    }
+)
+_EXCLUDED_ROMAN_AND_JUNK: frozenset[str] = frozenset({"ii", "iii", "iv", "vi", "vii", "viii"})
+
 # Module-level caches for lexicon and DistilGPT2 weights
 _LEXICON_CACHE: dict[int, EnglishLexicon] = {}
 _GPT2_CACHE: dict[tuple[str, str], tuple[Any, Any]] = {}
@@ -209,25 +242,30 @@ class LatticeConfig:
     """Hyperparameters for `WordLatticeLMDecoder` (calibrated ONLY on `val`)."""
 
     lexicon_size: int = 30_000
-    sigma_key: float = 0.68
-    delta_zero_blend: float = 0.65  # raw P_key weight when ||delta_h|| == 0
+    sigma_key: float = 0.60
     alpha_f: float = 0.35
-    beta_drift: float = 0.90
+    beta_drift: float = 1.20
     space_high: float = 0.55
-    space_low: float = 0.18
-    missed_space_cost: float = 3.2
-    skip_base: float = 2.6
-    skip_prob_scale: float = 2.2
-    drop_base: float = 3.4
-    drop_double_discount: float = 1.6
-    drop_fast_discount: float = 0.7
-    unigram_weight: float = 0.35
-    span_top_k: int = 16
-    retrieve_k: int = 96
-    beam_size: int = 10
-    lambda_lm: float = 0.55
+    space_low: float = 0.22
+    word_break_penalty: float = 0.80
+    word_count_penalty: float = 0.50
+    missed_space_cost: float = 4.50
+    skip_base: float = 2.60
+    skip_prob_scale: float = 2.20
+    drop_base: float = 3.40
+    drop_double_discount: float = 1.60
+    drop_fast_discount: float = 0.70
+    unigram_weight: float = 0.30
+    span_top_k: int = 12
+    retrieve_k: int = 80
+    dp_nbest: int = 20
+    beam_size: int = 20
+    lambda_lm: float = 0.45
     lambda_ctc: float = 0.25
-    punct_bonus: float = -0.6
+    punct_bonus: float = -0.60
+    oov_min_score_per_tap: float = -4.20
+    oov_penalty: float = 3.50
+    min_drift_taps: int = 8
     enable_drift: bool = True
     enable_ctc_rescore: bool = True
     ctc_drift_cutoff: float = 0.35
@@ -289,6 +327,10 @@ def build_english_lexicon(size: int = 30_000, *, force_rebuild: bool = False) ->
             continue
         if len(low) == 1 and low not in ("a", "i"):
             continue
+        if len(low) == 2 and low.isalpha() and low not in _VALID_TWO_CHAR_WORDS:
+            continue
+        if low in _EXCLUDED_ROMAN_AND_JUNK:
+            continue
         if "--" in low or "''" in low or "-'" in low or "'-" in low:
             continue
         if low in freqs:
@@ -335,10 +377,15 @@ def compute_shifted_key_log_probs(
     delta_l: tuple[float, float] = (0.0, 0.0),
     delta_r: tuple[float, float] = (0.0, 0.0),
     *,
-    sigma_key: float = 0.68,
-    delta_zero_blend: float = 0.65,
+    sigma_key: float = 0.60,
+    delta_zero_blend: float | None = None,
 ) -> np.ndarray:
-    """Compute `(K, 33)` log `P_shifted(c | k, delta_h)` per tap using hand-specific 2D offset."""
+    """Compute `(K, 33)` symmetric log `P_shifted(c | k, delta_h)` per tap.
+
+    Applies the exact same Gaussian shift kernel at `(0, 0)` and non-zero `(dx, dy)` so
+    `(0, 0)` gets no artificial entropy advantage during 2D drift self-calibration.
+    """
+    _ = delta_zero_blend  # deprecated: kept for backward-compat kwargs
     k_len = key_probs_33.shape[0]
     if k_len == 0:
         return np.zeros((0, NUM_PRINTABLE_CLASSES), dtype=np.float32)
@@ -348,18 +395,15 @@ def compute_shifted_key_log_probs(
     left_mask = event_finger_probs[:, :5].sum(axis=1) >= 0.5
 
     out = np.empty_like(kp)
-    for hand_idx, mask, delta in ((0, left_mask, delta_l), (1, ~left_mask, delta_r)):
+    for mask, delta in ((left_mask, delta_l), (~left_mask, delta_r)):
         if not np.any(mask):
             continue
         dx, dy = float(delta[0]), float(delta[1])
         ker = _build_shift_kernel(dx, dy, sigma_key)
         p_sh = kp[mask] @ ker.T  # (n_h, 33): sum_{c'} P_key(c'|k) * K[c, c']
-        if dx == 0.0 and dy == 0.0:
-            p_sh = delta_zero_blend * kp[mask] + (1.0 - delta_zero_blend) * p_sh
         p_sh = np.clip(p_sh, 1e-7, 1.0)
         p_sh /= np.maximum(p_sh.sum(axis=1, keepdims=True), 1e-8)
         out[mask] = p_sh
-        _ = hand_idx
 
     return np.log(np.clip(out, 1e-7, 1.0)).astype(np.float32)
 
@@ -638,10 +682,13 @@ class WordLatticeLMDecoder(nn.Module):
         dx_grid = (-1.0, -0.5, 0.0, 0.5, 1.0)
         dy_grid = (-0.5, 0.0, 0.5)
 
+        k_len = key_probs_33.shape[0]
+        if k_len < cfg.min_drift_taps:
+            return (0.0, 0.0), (0.0, 0.0)
+
         # Segment taps at high-confidence spaces for drift scoring
         spans: list[tuple[int, int]] = []
         start = 0
-        k_len = key_probs_33.shape[0]
         for k in range(k_len):
             if space_probs[k] >= cfg.space_high:
                 if k > start:
@@ -661,7 +708,6 @@ class WordLatticeLMDecoder(nn.Module):
                 dl,
                 dr,
                 sigma_key=cfg.sigma_key,
-                delta_zero_blend=cfg.delta_zero_blend,
             )
             emit = k_lp + cfg.alpha_f * finger_lp
             score = sum(self._fast_span_best_score(emit[s:e]) for s, e in spans)
@@ -695,123 +741,163 @@ class WordLatticeLMDecoder(nn.Module):
 
         return dl, dr
 
-    def _build_word_lattice(
+    def _oov_fallback_word(self, emit_lp_span: np.ndarray) -> tuple[str, float]:
+        """Raw argmax character string (non-space) when lexicon confidence is very low."""
+        masked = emit_lp_span.copy()
+        masked[:, SPACE_IDX] = -1e9
+        ids = np.argmax(masked, axis=1)
+        word = "".join(PRINTABLE_TOKENS[int(i)] for i in ids)
+        score = float(masked[np.arange(masked.shape[0]), ids].sum()) - self.cfg.oov_penalty
+        return word, score
+
+    def _tap_sync_topological_dp(
         self,
         emit_lp: np.ndarray,
         key_probs_33: np.ndarray,
         space_probs: np.ndarray,
         tap_probs: np.ndarray,
         dt_frames: np.ndarray,
-    ) -> dict[int, list[tuple[int, list[tuple[str, float]], float]]]:
-        """Build DAG `node -> [(next_node, word_cands, arc_bonus), ...]` over taps `0..K`."""
+    ) -> list[tuple[float, list[str]]]:
+        """Tap-synchronous topological DP where every path in `dp[t]` covers exact taps `0..t-1`.
+
+        Returns top `dp_nbest` complete phrase hypotheses `(score, words)` at `dp[K]`.
+        """
         cfg = self.cfg
         k_len = emit_lp.shape[0]
         if k_len == 0:
-            return {}
+            return []
 
-        # Determine candidate word-boundary space indices
-        hi_spaces = [k for k in range(k_len) if space_probs[k] >= cfg.space_high]
-        amb_spaces = [k for k in range(k_len) if cfg.space_low <= space_probs[k] < cfg.space_high]
+        log_sp = np.log(np.clip(space_probs, 1e-5, 1.0)).astype(np.float32)
+        log_nsp = np.log(np.clip(1.0 - space_probs, 1e-5, 1.0)).astype(np.float32)
+        # Prefix sum of non-space log-probs for O(1) span queries
+        pref_nsp = np.zeros(k_len + 1, dtype=np.float32)
+        pref_nsp[1:] = np.cumsum(log_nsp)
 
-        # Build hard segments bounded by high-confidence spaces
-        segs: list[tuple[int, int]] = []
-        s = 0
-        for sp in hi_spaces:
-            if sp > s:
-                segs.append((s, sp))
-            s = sp + 1
-        if k_len > s:
-            segs.append((s, k_len))
+        # Precompute hard word segments bounded by high-confidence spaces
+        hi_mask = space_probs >= cfg.space_high
+        amb_indices = [k for k in range(k_len) if cfg.space_low <= space_probs[k] < cfg.space_high]
+        amb_set = set(amb_indices)
 
-        amb_set = set(amb_spaces)
-        adj: dict[int, list[tuple[int, list[tuple[str, float]], float]]] = {}
+        # Find end of each hard segment starting at or after u
+        # Candidate end positions v from start u are segment end + any ambiguous space in segment
+        def seg_end_from(u: int) -> int:
+            v = u
+            while v < k_len and not hi_mask[v]:
+                v += 1
+            return v
 
-        def add_span(seg_s: int, seg_e: int, bonus: float = 0.0) -> None:
-            if seg_e <= seg_s:
+        dp: list[list[tuple[float, tuple[str, ...]]]] = [[] for _ in range(k_len + 1)]
+        dp[0] = [(0.0, ())]
+
+        def push(node: int, score: float, words: tuple[str, ...]) -> None:
+            dp[node].append((score, words))
+
+        def prune(node: int) -> None:
+            if not dp[node]:
                 return
-            allow_p = seg_e == k_len or (seg_e < k_len and space_probs[seg_e] >= cfg.space_high)
+            best: dict[tuple[str, ...], float] = {}
+            for sc, ws in dp[node]:
+                if ws not in best or sc > best[ws]:
+                    best[ws] = sc
+            top = sorted(best.items(), key=lambda it: -it[1])[: cfg.dp_nbest]
+            dp[node] = [(sc, ws) for ws, sc in top]
+
+        # Span retrieval cache so repeated queries across beams are O(1)
+        span_cache: dict[tuple[int, int, bool], list[tuple[str, float]]] = {}
+
+        def get_span_words(s: int, e: int, allow_p: bool) -> list[tuple[str, float]]:
+            key = (s, e, allow_p)
+            if key in span_cache:
+                return span_cache[key]
             cands = self.retrieve_span_candidates(
-                emit_lp[seg_s:seg_e],
-                tap_probs[seg_s:seg_e],
-                dt_frames[seg_s:seg_e],
+                emit_lp[s:e],
+                tap_probs[s:e],
+                dt_frames[s:e],
                 top_k=cfg.span_top_k,
                 allow_trailing_punct=allow_p,
-                key_probs_last=key_probs_33[seg_e - 1] if seg_e > 0 else None,
+                key_probs_last=key_probs_33[e - 1] if e > 0 else None,
             )
-            if cands:
-                adj.setdefault(seg_s, []).append((seg_e, cands, bonus))
+            # Add OOV fallback when best lexicon candidate confidence per tap is very low
+            span_len = e - s
+            if (
+                not cands or (cands[0][1] / max(span_len, 1)) < cfg.oov_min_score_per_tap
+            ) and span_len >= 1:
+                oov_w, oov_sc = self._oov_fallback_word(emit_lp[s:e])
+                if oov_w and all(w != oov_w for w, _ in cands):
+                    cands = [*cands, (oov_w, oov_sc)]
+            span_cache[key] = cands
+            return cands
 
-        for seg_idx, (seg_s, seg_e) in enumerate(segs):
-            # Advance across any trailing high-confidence space
-            next_node = segs[seg_idx + 1][0] if seg_idx + 1 < len(segs) else k_len
-            local_amb = [k for k in range(seg_s, seg_e) if k in amb_set]
+        for u in range(k_len):
+            prune(u)
+            if not dp[u]:
+                continue
 
-            # Always include full non-split span
-            cands = self.retrieve_span_candidates(
-                emit_lp[seg_s:seg_e],
-                tap_probs[seg_s:seg_e],
-                dt_frames[seg_s:seg_e],
-                top_k=cfg.span_top_k,
-                allow_trailing_punct=(next_node == k_len or seg_e < k_len),
-                key_probs_last=key_probs_33[seg_e - 1],
-            )
-            if cands:
-                adj.setdefault(seg_s, []).append((next_node, cands, 0.0))
+            # Transition A: treat tap u as a space delimiter (u -> u + 1)
+            if space_probs[u] >= cfg.space_low:
+                sp_score = float(log_sp[u]) - cfg.word_break_penalty
+                for sc, ws in dp[u]:
+                    push(u + 1, sc + sp_score, ws)
 
-            # Ambiguous spaces inside this segment: add split arcs
-            for sp in local_amb[:2]:
-                if sp > seg_s:
-                    sp_bonus = math.log(max(float(space_probs[sp]), 1e-4)) * 0.25
-                    add_span(seg_s, sp, bonus=sp_bonus)
-                    # Connect after ambiguous space to end of segment (skipping the space tap)
-                    if seg_e > sp + 1:
-                        c2 = self.retrieve_span_candidates(
-                            emit_lp[sp + 1 : seg_e],
-                            tap_probs[sp + 1 : seg_e],
-                            dt_frames[sp + 1 : seg_e],
-                            top_k=cfg.span_top_k,
-                            allow_trailing_punct=(next_node == k_len),
-                            key_probs_last=key_probs_33[seg_e - 1],
-                        )
-                        if c2:
-                            adj.setdefault(sp + 1, []).append((next_node, c2, 0.0))
-                            # Wire node sp -> sp+1 via zero-word skip? Use direct node sp!
-                            adj.setdefault(sp, []).append((next_node, c2, 0.0))
-                    else:
-                        # Trailing ambiguous space maps directly to next_node
-                        adj.setdefault(sp, []).append((next_node, [("", 0.0)], 0.0))
+            # High-confidence space taps cannot start a word span
+            if hi_mask[u]:
+                continue
 
-            # Missed-space 2-word split for long spans (>= 6 taps)
-            span_len = seg_e - seg_s
-            if span_len >= 6 and not local_amb:
-                # Choose top 2 most plausible split positions by space prob
-                inner = list(range(seg_s + 1, seg_e))
-                inner.sort(key=lambda idx: -float(space_probs[idx]))
-                for m in inner[:2]:
-                    c_left = self.retrieve_span_candidates(
-                        emit_lp[seg_s:m],
-                        tap_probs[seg_s:m],
-                        dt_frames[seg_s:m],
-                        top_k=6,
-                    )
-                    c_right = self.retrieve_span_candidates(
-                        emit_lp[m:seg_e],
-                        tap_probs[m:seg_e],
-                        dt_frames[m:seg_e],
-                        top_k=6,
-                        allow_trailing_punct=(next_node == k_len),
-                        key_probs_last=key_probs_33[seg_e - 1],
-                    )
-                    if c_left and c_right:
-                        mid_key = seg_s * 10000 + m
-                        adj.setdefault(seg_s, []).append(
-                            (mid_key, c_left, -cfg.missed_space_cost * 0.5)
-                        )
-                        adj.setdefault(mid_key, []).append(
-                            (next_node, c_right, -cfg.missed_space_cost * 0.5)
+            # Build allowed word end boundaries v within the current hard segment
+            hard_e = seg_end_from(u)
+            cand_ends: list[int] = [hard_e]
+            local_amb = [m for m in range(u + 1, hard_e) if m in amb_set]
+            for m in local_amb[:3]:
+                cand_ends.append(m)
+            cand_ends = sorted(set(e for e in cand_ends if e > u and (e - u) <= 18))
+
+            for v in cand_ends:
+                span_len = v - u
+                nsp_sum = float(pref_nsp[v] - pref_nsp[u])
+                allow_p = v == k_len or hi_mask[v]
+
+                # Transition B: single word covering exact taps [u, v)
+                cands = get_span_words(u, v, allow_p)
+                for sc, ws in dp[u]:
+                    for w, w_sc in cands[: cfg.span_top_k]:
+                        push(
+                            v,
+                            sc + w_sc + nsp_sum - cfg.word_count_penalty,
+                            ws + (w,),
                         )
 
-        return adj
+                # Transition C: missed-space 2-word split across [u, v) for long spans (>= 6 taps)
+                if span_len >= 6 and v == hard_e and not local_amb:
+                    inner = list(range(u + 1, v))
+                    inner.sort(key=lambda idx: -float(space_probs[idx]))
+                    for m in inner[:2]:
+                        left_cands = get_span_words(u, m, False)[:4]
+                        right_cands = get_span_words(m, v, allow_p)[:4]
+                        # Require len >= 2 unless high-confidence "i" or "a"
+                        valid_left = [
+                            (w, s_)
+                            for w, s_ in left_cands
+                            if len(w) >= 2 or (w in ("i", "a") and (m - u) == 1)
+                        ]
+                        valid_right = [
+                            (w, s_)
+                            for w, s_ in right_cands
+                            if len(w) >= 2 or (w in ("i", "a") and (v - m) == 1)
+                        ]
+                        if not valid_left or not valid_right:
+                            continue
+                        split_pen = nsp_sum - cfg.missed_space_cost - 2.0 * cfg.word_count_penalty
+                        for sc, ws in dp[u][:8]:
+                            for lw, lsc in valid_left[:2]:
+                                for rw, rsc in valid_right[:2]:
+                                    push(
+                                        v,
+                                        sc + lsc + rsc + split_pen,
+                                        ws + (lw, rw),
+                                    )
+
+        prune(k_len)
+        return [(sc, list(ws)) for sc, ws in dp[k_len]]
 
     @torch.no_grad()
     def _lm_score_extensions(
@@ -994,9 +1080,10 @@ class WordLatticeLMDecoder(nn.Module):
         ctc_log_probs: torch.Tensor | np.ndarray | None = None,
         enable_drift: bool | None = None,
         enable_ctc_rescore: bool | None = None,
+        cached_drift: tuple[tuple[float, float], tuple[float, float]] | None = None,
         top_k: int = 3,
     ) -> dict[str, Any]:
-        """Decode a sequence of detected taps into ranked English word candidates."""
+        """Tap-synchronous word-lattice DP + single-pass batched `distilgpt2` + CTC rescoring."""
         cfg = self.cfg
         k_len = key_probs_33.shape[0]
         if k_len == 0:
@@ -1019,12 +1106,14 @@ class WordLatticeLMDecoder(nn.Module):
         space_probs = compute_space_probs(key_probs_33, event_finger_probs)
         finger_lp, w_strict = compute_finger_mix_log_probs(event_finger_probs)
 
-        if use_drift:
+        if not use_drift:
+            dl, dr = (0.0, 0.0), (0.0, 0.0)
+        elif cached_drift is not None:
+            dl, dr = cached_drift
+        else:
             dl, dr = self.estimate_spatial_drift(
                 key_probs_33, event_finger_probs, space_probs, finger_lp
             )
-        else:
-            dl, dr = (0.0, 0.0), (0.0, 0.0)
 
         key_lp = compute_shifted_key_log_probs(
             key_probs_33,
@@ -1032,18 +1121,29 @@ class WordLatticeLMDecoder(nn.Module):
             dl,
             dr,
             sigma_key=cfg.sigma_key,
-            delta_zero_blend=cfg.delta_zero_blend,
         )
         emit_lp = key_lp + cfg.alpha_f * finger_lp
 
-        adj = self._build_word_lattice(emit_lp, key_probs_33, space_probs, tap_probs, dt_frames)
-        ranked = self._run_lattice_beam(
-            adj,
-            start_node=0,
-            target_node=k_len,
-            pre_text=pre_text,
-            use_lm=True,
+        nbest = self._tap_sync_topological_dp(
+            emit_lp, key_probs_33, space_probs, tap_probs, dt_frames
         )
+        # Deduplicate complete phrase hypotheses
+        best_sent: dict[str, float] = {}
+        for sc, words in nbest:
+            text = " ".join(w for w in words if w).strip()
+            if text and (text not in best_sent or sc > best_sent[text]):
+                best_sent[text] = sc
+        ranked = sorted(best_sent.items(), key=lambda it: -it[1])[: cfg.beam_size]
+
+        # Single-pass batched distilgpt2 forward pass over all <= 20 complete hypotheses
+        if ranked and cfg.lambda_lm > 0.0 and self._lm is not None:
+            texts = [t for t, _ in ranked]
+            lm_scores = self._batch_score_sentences_lm(texts, pre_text=pre_text)
+            ranked = [
+                (t, sc + cfg.lambda_lm * lm_sc)
+                for (t, sc), lm_sc in zip(ranked, lm_scores, strict=True)
+            ]
+            ranked.sort(key=lambda it: -it[1])
 
         # Optional continuous-frame CTC rescoring when drift is small
         max_drift = max(math.hypot(dl[0], dl[1]), math.hypot(dr[0], dr[1]))
@@ -1059,12 +1159,8 @@ class WordLatticeLMDecoder(nn.Module):
                 if isinstance(ctc_log_probs, torch.Tensor)
                 else torch.from_numpy(np.asarray(ctc_log_probs, dtype=np.float32))
             )
-            rescored: list[tuple[str, float]] = []
-            for text, sc in ranked[: cfg.beam_size]:
-                ctc_s = score_ctc_per_char(ctc_t, text)
-                rescored.append((text, sc + cfg.lambda_ctc * ctc_s))
-            rescored.sort(key=lambda item: -item[1])
-            ranked = rescored
+            ranked = [(t, sc + cfg.lambda_ctc * score_ctc_per_char(ctc_t, t)) for t, sc in ranked]
+            ranked.sort(key=lambda it: -it[1])
 
         cands = [t for t, _ in ranked[:top_k] if t]
         return {

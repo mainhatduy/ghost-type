@@ -131,10 +131,15 @@ def load_trained_models(
     motion_model.load_state_dict(s1_ckpt["state_dict"], strict=False)
     motion_model.eval()
 
-    # Stage 2: v2.1 WordLatticeLMDecoder if configured in metadata.json
+    # Stage 2: v2.1/v2.2 WordLatticeLMDecoder if configured in metadata.json
     if meta.get("decoder_mode") == "word_lattice":
         raw_lat_cfg = meta.get("lattice_config", {})
-        lat_cfg = LatticeConfig(**raw_lat_cfg) if isinstance(raw_lat_cfg, dict) else LatticeConfig()
+        if isinstance(raw_lat_cfg, dict):
+            valid_keys = set(LatticeConfig.__dataclass_fields__.keys())
+            filtered = {k: v for k, v in raw_lat_cfg.items() if k in valid_keys}
+            lat_cfg = LatticeConfig(**filtered)
+        else:
+            lat_cfg = LatticeConfig()
         lat_decoder = WordLatticeLMDecoder(
             cfg=lat_cfg,
             lm_model_name=str(meta.get("lattice_lm_name", "distilgpt2")),
@@ -260,6 +265,11 @@ class GhostTypeNeuralDecoder:
         self.candidates: list[str] = []
         self.committed_text: str = ""
         self.last_finger: str = "—"
+        self._cached_drift: tuple[tuple[float, float], tuple[float, float]] = (
+            (0.0, 0.0),
+            (0.0, 0.0),
+        )
+        self._taps_since_drift: int = 0
 
     @classmethod
     def from_checkpoint_dir(
@@ -325,6 +335,8 @@ class GhostTypeNeuralDecoder:
         self.compose_text = ""
         self.candidates = []
         self._ctc_buf.clear()
+        self._cached_drift = ((0.0, 0.0), (0.0, 0.0))
+        self._taps_since_drift = 0
 
     def clear_all(self) -> None:
         self.clear_compose()
@@ -346,6 +358,20 @@ class GhostTypeNeuralDecoder:
                 if self._ctc_buf
                 else None
             )
+            # Run 2D drift self-calibration only on space taps or every 4th tap
+            last_sp = float(compute_space_probs(kp33[-1:], efp[-1:])[0])
+            recompute_drift = (
+                self._taps_since_drift >= 4
+                or last_sp >= self.bert_model.cfg.space_low
+                or len(self.tap_buffer) == self.bert_model.cfg.min_drift_taps
+            )
+            if recompute_drift:
+                cached_drift = None
+                self._taps_since_drift = 0
+            else:
+                cached_drift = self._cached_drift
+                self._taps_since_drift += 1
+
             res = self.bert_model.decode(
                 kp33,
                 efp,
@@ -353,8 +379,10 @@ class GhostTypeNeuralDecoder:
                 dt_arr,
                 pre_text=self.committed_text,
                 ctc_log_probs=ctc_lp,
+                cached_drift=cached_drift,
                 top_k=3,
             )
+            self._cached_drift = (res["delta_l"], res["delta_r"])
             text = res["text"]
             cands = res["candidates"]
 

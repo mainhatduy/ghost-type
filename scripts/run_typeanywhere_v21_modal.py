@@ -231,9 +231,9 @@ def run_v21_pipeline(
         best_score = 1e9
 
         print("[Tune/val] Stage 1: event_threshold", flush=True)
-        for thr in (0.22, 0.26, 0.30, 0.35):
+        for thr in (0.28, 0.32, 0.35, 0.40):
             cer, wer = eval_cfg_on_subset(best_cfg, thr)
-            sc = 0.55 * cer + 0.45 * wer
+            sc = 0.50 * cer + 0.50 * wer
             sweep_log.append(
                 {"stage": "event_thr", "val": thr, "cer": round(cer, 4), "wer": round(wer, 4)}
             )
@@ -241,21 +241,56 @@ def run_v21_pipeline(
             if sc < best_score:
                 best_score, best_thr = sc, thr
 
-        print("[Tune/val] Stage 2: (sigma_key, alpha_f, beta_drift)", flush=True)
+        print(
+            "[Tune/val] Stage 2: (word_break_penalty, word_count_penalty, missed_space_cost)",
+            flush=True,
+        )
+        for wbp, wcp, msc in (
+            (0.40, 0.20, 4.0),
+            (0.80, 0.50, 4.5),
+            (1.20, 0.80, 5.5),
+            (1.60, 1.00, 6.5),
+            (0.80, 0.00, 4.5),
+        ):
+            cand = LatticeConfig(
+                **{
+                    **best_cfg.__dict__,
+                    "word_break_penalty": wbp,
+                    "word_count_penalty": wcp,
+                    "missed_space_cost": msc,
+                }
+            )
+            cer, wer = eval_cfg_on_subset(cand, best_thr)
+            sc = 0.50 * cer + 0.50 * wer
+            sweep_log.append(
+                {
+                    "stage": "breaks",
+                    "word_break_penalty": wbp,
+                    "word_count_penalty": wcp,
+                    "missed_space_cost": msc,
+                    "cer": round(cer, 4),
+                    "wer": round(wer, 4),
+                }
+            )
+            print(f"  wbp={wbp} wcp={wcp} msc={msc} -> cer={cer:.4f} wer={wer:.4f}", flush=True)
+            if sc < best_score:
+                best_score, best_cfg = sc, cand
+
+        print("[Tune/val] Stage 3: (sigma_key, alpha_f, beta_drift)", flush=True)
         for sig, af, bd in (
-            (0.55, 0.35, 0.9),
-            (0.68, 0.35, 0.9),
-            (0.80, 0.35, 0.9),
-            (0.68, 0.20, 0.9),
-            (0.68, 0.55, 0.9),
-            (0.68, 0.35, 0.5),
-            (0.68, 0.35, 1.5),
+            (0.50, 0.35, 1.2),
+            (0.60, 0.35, 1.2),
+            (0.70, 0.35, 1.2),
+            (0.60, 0.20, 1.2),
+            (0.60, 0.55, 1.2),
+            (0.60, 0.35, 0.6),
+            (0.60, 0.35, 2.0),
         ):
             cand = LatticeConfig(
                 **{**best_cfg.__dict__, "sigma_key": sig, "alpha_f": af, "beta_drift": bd}
             )
             cer, wer = eval_cfg_on_subset(cand, best_thr)
-            sc = 0.55 * cer + 0.45 * wer
+            sc = 0.50 * cer + 0.50 * wer
             sweep_log.append(
                 {
                     "stage": "spatial",
@@ -270,48 +305,16 @@ def run_v21_pipeline(
             if sc < best_score:
                 best_score, best_cfg = sc, cand
 
-        print("[Tune/val] Stage 3: (space_low, space_high, missed_space_cost)", flush=True)
-        for sl, sh, msc in (
-            (0.18, 0.55, 3.2),
-            (0.28, 0.55, 4.5),
-            (0.35, 0.55, 5.5),
-            (0.35, 0.65, 5.5),
-            (0.45, 0.65, 6.5),
-        ):
-            cand = LatticeConfig(
-                **{
-                    **best_cfg.__dict__,
-                    "space_low": sl,
-                    "space_high": sh,
-                    "missed_space_cost": msc,
-                }
-            )
-            cer, wer = eval_cfg_on_subset(cand, best_thr)
-            sc = 0.45 * cer + 0.55 * wer
-            sweep_log.append(
-                {
-                    "stage": "space",
-                    "space_low": sl,
-                    "space_high": sh,
-                    "missed_space_cost": msc,
-                    "cer": round(cer, 4),
-                    "wer": round(wer, 4),
-                }
-            )
-            print(f"  sl={sl} sh={sh} msc={msc} -> cer={cer:.4f} wer={wer:.4f}", flush=True)
-            if sc < best_score:
-                best_score, best_cfg = sc, cand
-
         print("[Tune/val] Stage 4: (lambda_lm, lambda_ctc, unigram_weight)", flush=True)
         for llm, lctc, uw in (
-            (0.35, 0.25, 0.35),
-            (0.55, 0.25, 0.35),
-            (0.85, 0.25, 0.35),
-            (1.20, 0.25, 0.35),
-            (0.85, 0.50, 0.35),
-            (0.85, 0.00, 0.35),
-            (0.85, 0.25, 0.15),
-            (0.85, 0.25, 0.55),
+            (0.25, 0.25, 0.30),
+            (0.45, 0.25, 0.30),
+            (0.70, 0.25, 0.30),
+            (0.95, 0.25, 0.30),
+            (0.45, 0.50, 0.30),
+            (0.45, 0.00, 0.30),
+            (0.45, 0.25, 0.15),
+            (0.45, 0.25, 0.50),
         ):
             cand = LatticeConfig(
                 **{
@@ -322,7 +325,7 @@ def run_v21_pipeline(
                 }
             )
             cer, wer = eval_cfg_on_subset(cand, best_thr)
-            sc = 0.45 * cer + 0.55 * wer
+            sc = 0.50 * cer + 0.50 * wer
             sweep_log.append(
                 {
                     "stage": "lm",
@@ -522,7 +525,7 @@ def run_v21_pipeline(
 
     elapsed = round(time.perf_counter() - t_start, 2)
     report: dict[str, Any] = {
-        "version": "v2.1",
+        "version": "v2.2",
         "mode": mode,
         "elapsed_s": elapsed,
         "optimal_event_threshold": best_thr,
@@ -535,7 +538,7 @@ def run_v21_pipeline(
     }
 
     if not is_smoke:
-        out_path = rdir / "metrics_v21.json"
+        out_path = rdir / "metrics_v22.json"
         out_path.write_text(json.dumps(report, indent=2), encoding="utf-8")
         vol.commit()
     print(f"[v2.1] Done in {elapsed}s", flush=True)

@@ -60,5 +60,43 @@
         "wer": 1.084
       }
     }
+  },
+  "v2_2": {
+    "version": "v2.2",
+    "decoder_mode": "word_lattice",
+    "lm_model_name": "distilgpt2",
+    "optimal_event_threshold": 0.4,
+    "optimal_lattice_config": {
+      "lexicon_size": 30000,
+      "sigma_key": 0.6,
+      "alpha_f": 0.55,
+      "beta_drift": 1.2,
+      "space_high": 0.55,
+      "space_low": 0.22,
+      "word_break_penalty": 1.2,
+      "word_count_penalty": 0.8,
+      "missed_space_cost": 5.5,
+      "skip_base": 2.6,
+      "skip_prob_scale": 2.2,
+      "drop_base": 3.4,
+      "drop_double_discount": 1.6,
+      "drop_fast_discount": 0.7,
+      "unigram_weight": 0.3,
+      "span_top_k": 12,
+      "retrieve_k": 80,
+      "dp_nbest": 20,
+      "beam_size": 20,
+      "lambda_lm": 0.45,
+      "lambda_ctc": 0.25,
+      "punct_bonus": -0.6,
+      "oov_min_score_per_tap": -4.2,
+      "oov_penalty": 3.5,
+      "min_drift_taps": 8,
+      "enable_drift": true,
+      "enable_ctc_rescore": true,
+      "ctc_drift_cutoff": 0.35
+    },
+    "modal_app_smoke": "ap-hLJwLv3e5nhAkl3Alnyk2M",
+    "modal_app_full": "ap-80nis8siRT3GcX8gj1af0Z"
   }
 }

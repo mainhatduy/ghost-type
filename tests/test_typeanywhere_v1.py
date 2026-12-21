@@ -264,6 +264,9 @@ def test_word_lattice_lexicon_and_drift_recovery() -> None:
     assert set(one_char_words) == {"a", "i"}
     for contraction in ("don't", "i'm", "can't", "it's", "that's"):
         assert contraction in lex.word_freqs
+    # Strict 2-letter English filter rejects foreign web-scrape tokens & Roman numerals
+    for junk in ("es", "de", "re", "la", "le", "el", "en", "et", "un", "al", "ii", "iii"):
+        assert junk not in lex.word_freqs
 
     # Style-adaptive strictness: 10-finger (outer fingers used) > 2-finger (index only)
     fp_10 = np.full((20, 10), 0.1, dtype=np.float32)
@@ -305,6 +308,15 @@ def test_word_lattice_lexicon_and_drift_recovery() -> None:
     cer_no = compute_cer(res_no_drift["text"], intended)
     cer_dr = compute_cer(res_drift["text"], intended)
     assert cer_dr < cer_no
+
+    # Symmetric shift kernel: (0, 0) uses same Gaussian smoothing as non-zero shift
+    from research.typeanywhere_v1.word_lattice_decoder import compute_shifted_key_log_probs
+
+    lp_zero = compute_shifted_key_log_probs(kp, efp, (0.0, 0.0), (0.0, 0.0), sigma_key=0.60)
+    lp_blend_ignored = compute_shifted_key_log_probs(
+        kp, efp, (0.0, 0.0), (0.0, 0.0), sigma_key=0.60, delta_zero_blend=0.99
+    )
+    np.testing.assert_allclose(lp_zero, lp_blend_ignored, atol=1e-6)
 
 
 def test_retroactive_three_word_sliding_window() -> None:
