@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import math
+import struct
+from collections.abc import AsyncIterator
 from pathlib import Path
 from unittest.mock import patch
 
@@ -11,6 +14,7 @@ from fastapi.testclient import TestClient
 
 from poc.desk_view.calibration import HOME_F_PITCH, HOME_J_PITCH, KeyboardCalibration
 from poc.desk_view.decoder import DeskViewGeometricDecoder
+from poc.desk_view.native_camera import read_length_prefixed_frame
 from poc.desk_view.server import create_app
 from research.sim_v1.hand_model import (
     INDEX_MCP,
@@ -284,3 +288,77 @@ def test_server_http_ws_and_offline_model_error(tmp_path: Path) -> None:
         clr_msg = ws.receive_json()
         assert clr_msg["type"] == "state"
         assert clr_msg["text"] == ""
+
+
+def test_native_cameras_api_and_websocket(tmp_path: Path) -> None:
+    expected_cameras = [{"id": "desk-cam-1", "name": "MacBook Pro Desk View Camera"}]
+    seen_device_ids: list[str | None] = []
+    closed_flags: list[bool] = []
+
+    async def fake_streamer(device_id: str | None) -> AsyncIterator[bytes]:
+        seen_device_ids.append(device_id)
+        try:
+            yield b"\xff\xd8\xff\xe0frame1"
+            yield b"\xff\xd8\xff\xe0frame2"
+        finally:
+            closed_flags.append(True)
+
+    app = create_app(
+        model_cache_path=tmp_path / "hand_landmarker.task",
+        native_camera_lister=lambda: expected_cameras,
+        native_camera_streamer=fake_streamer,
+    )
+    client = TestClient(app)
+
+    res = client.get("/api/native-cameras")
+    assert res.status_code == 200
+    assert res.json() == {"cameras": expected_cameras}
+
+    with client.websocket_connect("/ws/native-camera?device_id=desk-cam-1") as ws:
+        assert ws.receive_bytes() == b"\xff\xd8\xff\xe0frame1"
+        assert ws.receive_bytes() == b"\xff\xd8\xff\xe0frame2"
+
+    assert seen_device_ids == ["desk-cam-1"]
+    assert closed_flags == [True]
+
+
+def test_native_camera_websocket_reports_error(tmp_path: Path) -> None:
+    async def failing_streamer(device_id: str | None) -> AsyncIterator[bytes]:
+        del device_id
+        raise RuntimeError("Camera permission denied")
+        yield b""  # pragma: no cover
+
+    app = create_app(
+        model_cache_path=tmp_path / "hand_landmarker.task",
+        native_camera_lister=lambda: [],
+        native_camera_streamer=failing_streamer,
+    )
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/native-camera") as ws:
+        msg = ws.receive_json()
+        assert msg == {"type": "error", "error": "Camera permission denied"}
+
+
+def test_read_length_prefixed_frame_cases() -> None:
+    async def _run() -> None:
+        # Valid multi-frame stream followed by clean EOF.
+        reader = asyncio.StreamReader()
+        f1 = b"jpeg-one"
+        f2 = b"jpeg-two-longer"
+        reader.feed_data(struct.pack(">I", len(f1)) + f1)
+        reader.feed_data(struct.pack(">I", len(f2)) + f2)
+        reader.feed_eof()
+
+        assert await read_length_prefixed_frame(reader) == f1
+        assert await read_length_prefixed_frame(reader) == f2
+        assert await read_length_prefixed_frame(reader) is None
+
+        # Oversized frame raises RuntimeError.
+        oversized = asyncio.StreamReader()
+        oversized.feed_data(struct.pack(">I", 2048))
+        oversized.feed_eof()
+        with pytest.raises(RuntimeError, match="exceeds max"):
+            await read_length_prefixed_frame(oversized, max_frame_bytes=1024)
+
+    asyncio.run(_run())

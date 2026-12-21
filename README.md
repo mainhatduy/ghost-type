@@ -62,3 +62,5 @@ uv run ghosttype-poc --host 127.0.0.1 --port 8765
 ```
 
 Pass `--no-open` to skip opening the browser automatically. On first launch, the server caches `hand_landmarker.task` at `~/.cache/ghost-type/hand_landmarker.task` and serves it from `/assets/hand_landmarker.task`.
+
+**Native macOS Desk View support:** Chromium browsers (Chrome, Arc) do not expose `AVCaptureDevice.DeviceType.deskViewCamera` through `getUserMedia`. On macOS, `poc/desk_view` compiles and caches a lightweight AVFoundation Swift helper (`~/.cache/ghost-type/desk_view_capture-*`) so any browser can select and stream `MacBook Pro Desk View Camera (macOS Native)` via `/ws/native-camera`. When macOS prompts for camera access, grant permission to your terminal app in **System Settings → Privacy & Security → Camera**.

@@ -6,6 +6,7 @@ import asyncio
 import json
 import urllib.error
 import urllib.request
+from collections.abc import AsyncIterator, Callable
 from pathlib import Path
 from typing import Any
 
@@ -14,6 +15,10 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from poc.desk_view.decoder import BaseDecoder, DeskViewGeometricDecoder
+from poc.desk_view.native_camera import list_native_desk_view_cameras, stream_native_camera
+
+NativeCameraLister = Callable[[], list[dict[str, str]]]
+NativeCameraStreamer = Callable[[str | None], AsyncIterator[bytes]]
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 MODEL_URL = (
@@ -56,10 +61,18 @@ def create_app(
     *,
     model_cache_path: Path | None = None,
     model_url: str = MODEL_URL,
+    native_camera_lister: NativeCameraLister | None = None,
+    native_camera_streamer: NativeCameraStreamer | None = None,
 ) -> FastAPI:
     """Create the FastAPI application for the Desk View PoC."""
     active_decoder: BaseDecoder = decoder if decoder is not None else DeskViewGeometricDecoder()
     cache_path = model_cache_path if model_cache_path is not None else MODEL_CACHE_PATH
+    camera_lister: NativeCameraLister = (
+        native_camera_lister if native_camera_lister is not None else list_native_desk_view_cameras
+    )
+    camera_streamer: NativeCameraStreamer = (
+        native_camera_streamer if native_camera_streamer is not None else stream_native_camera
+    )
 
     app = FastAPI(title="GhostType Desk View PoC", version="0.1.0")
     app.state.decoder = active_decoder
@@ -75,6 +88,34 @@ def create_app(
     @app.get("/api/state")
     async def api_state() -> dict[str, Any]:
         return active_decoder.get_state()
+
+    @app.get("/api/native-cameras")
+    async def api_native_cameras() -> JSONResponse:
+        try:
+            cameras = await asyncio.to_thread(camera_lister)
+        except Exception as exc:
+            return JSONResponse(status_code=500, content={"cameras": [], "error": str(exc)})
+        return JSONResponse(content={"cameras": cameras})
+
+    @app.websocket("/ws/native-camera")
+    async def native_camera_websocket(ws: WebSocket, device_id: str | None = None) -> None:
+        await ws.accept()
+        stream = camera_streamer(device_id or None)
+        try:
+            async for frame in stream:
+                await ws.send_bytes(frame)
+        except WebSocketDisconnect:
+            return
+        except Exception as exc:
+            try:
+                await ws.send_json({"type": "error", "error": str(exc)})
+                await ws.close(code=1011)
+            except Exception:
+                pass
+        finally:
+            aclose = getattr(stream, "aclose", None)
+            if callable(aclose):
+                await aclose()
 
     @app.get("/assets/hand_landmarker.task")
     async def hand_landmarker_asset() -> Any:
